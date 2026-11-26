@@ -12,7 +12,9 @@ Every measurement returns a Result:
 Units: pixel inputs are named *_px. All other lengths are in the unit of your
 scale reference or calibration (millimetres in the examples).
 """
+import json
 import math
+import sys
 from dataclasses import dataclass, field
 
 import cv2
@@ -50,6 +52,7 @@ class Noise:
     scale_rel: float = 0.002    # relative uncertainty of the plane scale
     calib_rel: float = 0.002    # relative uncertainty of f and of the baseline
     z: float = 0.01             # depth noise of a height map (mm)
+    register: float = 0.05      # registration of one mosaic tile to the next (mm)
 
 
 @dataclass
@@ -84,6 +87,7 @@ REQUIREMENTS = {
     "surface_area": ["height_map", "mesh"],
     "removed_volume": ["height_map"],
     "enclosed_volume": ["closed_mesh", "open_mesh_and_base_plane"],
+    "mosaic_area": ["common_metric_plane"],
 }
 
 
@@ -628,6 +632,54 @@ def regions_from_mask(mask):
     return regions
 
 
+@dataclass
+class MosaicArea:
+    area_a: float = NAN
+    area_b: float = NAN
+    overlap: float = NAN
+    union: Result = None
+
+
+def mosaic_union_area(poly_a, poly_b, sigma_edge, noise, th):
+    """Area of the union of two CONVEX regions from two mosaic tiles.
+    union = area(A) + area(B) - area(A and B).
+    Both outlines must be in the SAME metric plane (one homography or one
+    registered frame). The overlap comes from cv2.intersectConvexConvex.
+    Lean: CvMeasure.mosaic_union_area."""
+    a = np.asarray(poly_a, np.float32).reshape(-1, 1, 2)
+    b = np.asarray(poly_b, np.float32).reshape(-1, 1, 2)
+    m = MosaicArea(union=Result("union_area", NAN, "mm2"))
+    if len(a) < 3 or len(b) < 3:
+        m.union.status, m.union.reason = DIFFERENT, "an outline has fewer than 3 points"
+        return m
+    if not (cv2.isContourConvex(a) and cv2.isContourConvex(b)):
+        m.union.status = DIFFERENT
+        m.union.reason = ("a region is not convex; rasterise both regions on one grid "
+                          "and use mosaic_union_area_masks")
+        return m
+    m.area_a, m.area_b = cv2.contourArea(a), cv2.contourArea(b)
+    m.overlap, inter = cv2.intersectConvexConvex(a, b)
+    per_overlap = cv2.arcLength(inter, True) if m.overlap > 0 else 0.0
+    m.union.value = m.area_a + m.area_b - m.overlap
+    per = cv2.arcLength(a, True) + cv2.arcLength(b, True)
+    m.union.u = math.sqrt((2 * m.union.value * noise.scale_rel) ** 2 + (per * sigma_edge) ** 2
+                          + (0.5 * per_overlap * noise.register) ** 2)
+    if m.overlap <= 0:
+        m.union.reason = "ok; the regions do not overlap"
+    check_uncertainty(m.union, th)
+    return m
+
+
+def mosaic_union_area_masks(mask_a, mask_b, mm_per_px):
+    """Union area of two regions of any shape, as masks on ONE common grid.
+    Returns (area_a, area_b, overlap, union) in mm2. The pixel counts obey
+    union = a + b - overlap exactly."""
+    s2 = mm_per_px * mm_per_px
+    return (cv2.countNonZero(mask_a) * s2, cv2.countNonZero(mask_b) * s2,
+            cv2.countNonZero(cv2.bitwise_and(mask_a, mask_b)) * s2,
+            cv2.countNonZero(cv2.bitwise_or(mask_a, mask_b)) * s2)
+
+
 def triangulate_stereo(P1, P2, pts1_px, pts2_px):
     """Linear (DLT) triangulation. P1, P2 = 3x4 projection matrices K[R|t].
     pts*_px = Nx2 matching UNDISTORTED pixels. Returns Nx3 points in the
@@ -854,6 +906,46 @@ def groove_from_heightmap(xs, ys, Z, intact, threshold, noise, th):
     for r in (rep.width, rep.max_depth, rep.volume):
         check_uncertainty(r, th)
     return rep
+
+# --- rigid change of coordinates ------------------------------------------
+
+
+def rigid_transform(points, rvec, t):
+    """x -> R x + t for Nx3 points. R = cv2.Rodrigues(rvec)."""
+    R = cv2.Rodrigues(np.asarray(rvec, np.float64))[0]
+    return np.asarray(points, np.float64).reshape(-1, 3) @ R.T + np.asarray(t, np.float64)
+
+
+def transform_plane(c, n, rvec, t):
+    """The same rigid change applied to an oriented plane: (R c + t, R n)."""
+    R = cv2.Rodrigues(np.asarray(rvec, np.float64))[0]
+    return R @ _v(c) + np.asarray(t, np.float64), R @ _v(n)
+
+
+def orient_normal(n, toward):
+    """Make the normal point to the side of `toward` (for example the sensor)."""
+    n = _v(n)
+    return n if n @ _v(toward) >= 0 else -n
+
+
+def depths_below_plane(points, c, n):
+    """Depth of Nx3 points below the oriented plane (c, n): -(p - c) . n."""
+    return -(np.asarray(points, np.float64).reshape(-1, 3) - _v(c)) @ _unit(n)
+
+
+def max_depth_below_plane(points, c, n, threshold, noise, th):
+    """Deepest point below an oriented reference plane, with an orientation check.
+    The value does not change if the points and the plane have the same rigid
+    change of coordinates. Lean: CvMeasure.groove_depth_rigid_invariant."""
+    d = depths_below_plane(points, c, n)
+    r = Result("max_depth", float(d.max()), "mm", noise.z)
+    if d.max() <= threshold and d.min() < -threshold:
+        r.status = DIFFERENT
+        r.reason = ("the plane normal points into the material; orient the normal "
+                    "toward the sensor with orient_normal")
+    elif d.max() <= threshold:
+        r.status, r.reason = REPEAT, f"no depth above the threshold {threshold:.3f}"
+    return check_uncertainty(r, th)
 
 # ---------------------------------------------------------------------------
 # TEST CASES - the C++ program prints the same lines
@@ -1097,5 +1189,97 @@ def main():
         print(f"T5.conformance_min_{lim:.1f} | {conformance(cl.value, cl.bound, lim)}")
 
 
+def fixture_suite(path):
+    """T6: shared fixtures. Both programs read the same JSON file, print the
+    same lines and compare them with the expected values in the file.
+    Returns the number of checks that failed."""
+    with open(path) as f:
+        fx = json.load(f)
+    th, noise = Thresholds(), Noise()
+    exp, tol = fx["expected"], fx["expected_tolerance"]
+    failed = 0
+
+    def check(name, value):
+        nonlocal failed
+        ok = abs(value - exp[name]) <= tol
+        failed += 0 if ok else 1
+        print(f"T6.{name} = {_z(value, 5e-4):.3f} | expected {exp[name]:.3f} | "
+              f"{'MATCH' if ok else 'MISMATCH'}")
+
+    # plate with hole
+    pl = fx["plate"]
+    sigma_pt = noise.edge_px * pl["mm_per_px"]
+    cl = hole_to_edge_clearance(pl["hole_points"], pl["edge_points"], sigma_pt, noise.scale_rel, th)
+    show_r("T6.plate_clearance", cl)
+    check("clearance_mm", cl.value)
+    cf = fit_circle_2d(pl["hole_points"], th)
+    seg = hole_to_segment_clearance(cf.center, cf.radius, pl["edge_a"], pl["edge_b"])
+    check("segment_clearance_mm", seg.value)
+    print(f"T6.plate_conformance_min_{pl['min_clearance_mm']:.1f} | "
+          f"{conformance(cl.value, cl.bound, pl['min_clearance_mm'])}")
+
+    # 2D mosaic: union of two tiles in one metric plane
+    mo = fx["mosaic"]
+    r = check_inputs("mosaic_area", set(mo["available_data"]))
+    show_s("T6.mosaic_inputs", r.status, r.reason)
+    m = mosaic_union_area(mo["region_a"], mo["region_b"], sigma_pt, noise, th)
+    show_r("T6.mosaic_union", m.union)
+    check("mosaic_area_a_mm2", m.area_a)
+    check("mosaic_area_b_mm2", m.area_b)
+    check("mosaic_overlap_mm2", m.overlap)
+    check("mosaic_union_mm2", m.union.value)
+    check("mosaic_union_identity_mm2", m.area_a + m.area_b - m.overlap - m.union.value)
+    ppm = mo["mask_px_per_mm"]
+    masks = []
+    for reg in (mo["region_a"], mo["region_b"]):
+        mk = np.zeros((mo["mask_rows"], mo["mask_cols"]), np.uint8)
+        x0, y0 = [int(round(v * ppm)) for v in reg[0]]
+        x1, y1 = [int(round(v * ppm)) for v in reg[2]]
+        cv2.rectangle(mk, (x0, y0), (x1 - 1, y1 - 1), 255, -1)
+        masks.append(mk)
+    a_mm2, b_mm2, ov_mm2, un_mm2 = mosaic_union_area_masks(masks[0], masks[1], 1.0 / ppm)
+    check("mosaic_union_masks_mm2", un_mm2)
+    check("mosaic_masks_identity_mm2", a_mm2 + b_mm2 - ov_mm2 - un_mm2)
+    r = check_inputs("mosaic_area", set(mo["FAIL_available_data"]))
+    show_s("T6.FAIL_mosaic_unregistered", r.status, r.reason)
+    show_r("T6.FAIL_mosaic_not_convex",
+           mosaic_union_area(mo["FAIL_region_not_convex"], mo["region_b"], sigma_pt, noise, th).union)
+    show("T6.naive_sum_double_counts_mm2", m.area_a + m.area_b)
+
+    # 3D: groove depth and a rigid change of coordinates
+    gr, rg = fx["groove"], fx["rigid"]
+    xs, ys, Z = np.array(gr["xs"]), np.array(gr["ys"]), np.array(gr["z"])
+    intact = np.tile((xs < gr["intact_x_below"]) | (xs > gr["intact_x_above"]), (len(ys), 1))
+    g = groove_from_heightmap(xs, ys, Z, intact, gr["threshold"], noise, th)
+    show_r("T6.groove_max_depth", g.max_depth)
+    check("groove_max_depth_mm", g.max_depth.value)
+    check("removed_volume_mm3", g.volume.value)
+    XX, YY = np.meshgrid(xs, ys)
+    P = np.column_stack([XX.ravel(), YY.ravel(), Z.ravel()])
+    c, n = g.plane.centroid, g.plane.normal
+    d0 = depths_below_plane(P, c, n)
+    P2 = rigid_transform(P, rg["rvec"], rg["t"])
+    c2, n2 = transform_plane(c, n, rg["rvec"], rg["t"])
+    d1 = depths_below_plane(P2, c2, n2)
+    check("depth_change_after_rigid_mm", float(np.abs(d1 - d0).max()))
+    moved = max_depth_below_plane(P2, c2, n2, gr["threshold"], noise, th)
+    show_r("T6.max_depth_after_rigid", moved)
+    check("max_depth_after_rigid_mm", moved.value)
+    check("normal_length_after_rigid", float(np.linalg.norm(n2)))
+    # failure: the plane is fitted again in the new frame and its orientation is lost
+    refit = fit_plane_3d(P2[intact.ravel()], th)
+    show("T6.refit_normal_dot_moved_normal", float(refit.normal @ n2))
+    show_r("T6.FAIL_orientation_lost",
+           max_depth_below_plane(P2, refit.centroid, refit.normal, gr["threshold"], noise, th))
+    sensor = transform_plane((0, 0, 0), (0, 0, 1), rg["rvec"], rg["t"])[1]
+    fixed = max_depth_below_plane(P2, refit.centroid, orient_normal(refit.normal, sensor),
+                                  gr["threshold"], noise, th)
+    show_r("T6.max_depth_after_orient_normal", fixed)
+    print(f"T6.summary | {failed} of the expected-value checks failed")
+    return failed
+
+
 if __name__ == "__main__":
     main()
+    if len(sys.argv) > 1:
+        sys.exit(1 if fixture_suite(sys.argv[1]) else 0)

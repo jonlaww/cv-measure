@@ -73,6 +73,7 @@ struct Noise {
     double scale_rel = 0.002;   // relative uncertainty of the plane scale
     double calib_rel = 0.002;   // relative uncertainty of f and of the baseline
     double z = 0.01;            // depth noise of a height map (mm)
+    double reg = 0.05;          // registration of one mosaic tile to the next (mm)
 };
 
 struct Result {
@@ -114,6 +115,7 @@ static const std::map<std::string, std::vector<std::string>> REQUIREMENTS = {
     {"surface_area", {"height_map", "mesh"}},
     {"removed_volume", {"height_map"}},
     {"enclosed_volume", {"closed_mesh", "open_mesh_and_base_plane"}},
+    {"mosaic_area", {"common_metric_plane"}},
 };
 
 // Input validity: do the available data support the requested goal?
@@ -692,6 +694,57 @@ std::vector<Region> regions_from_mask(const cv::Mat& mask) {
     return regions;
 }
 
+struct MosaicArea {
+    double area_a = NaN, area_b = NaN, overlap = NaN;
+    Result union_area{"union_area", NaN, "mm2"};
+};
+
+// Area of the union of two CONVEX regions from two mosaic tiles.
+// union = area(A) + area(B) - area(A and B).
+// Both outlines must be in the SAME metric plane (one homography or one
+// registered frame). The overlap comes from cv::intersectConvexConvex.
+// Lean: CvMeasure.mosaic_union_area.
+MosaicArea mosaic_union_area(const std::vector<Pt2>& poly_a, const std::vector<Pt2>& poly_b,
+                             double sigma_edge, const Noise& noise, const Thresholds& th) {
+    MosaicArea m;
+    std::vector<cv::Point2f> a(poly_a.begin(), poly_a.end()), b(poly_b.begin(), poly_b.end()), inter;
+    if (a.size() < 3 || b.size() < 3) {
+        m.union_area.status = DIFFERENT;
+        m.union_area.reason = "an outline has fewer than 3 points";
+        return m;
+    }
+    if (!(cv::isContourConvex(a) && cv::isContourConvex(b))) {
+        m.union_area.status = DIFFERENT;
+        m.union_area.reason = "a region is not convex; rasterise both regions on one grid "
+                              "and use mosaic_union_area_masks";
+        return m;
+    }
+    m.area_a = cv::contourArea(a);
+    m.area_b = cv::contourArea(b);
+    m.overlap = cv::intersectConvexConvex(a, b, inter);
+    double per_overlap = m.overlap > 0 ? cv::arcLength(inter, true) : 0.0;
+    m.union_area.value = m.area_a + m.area_b - m.overlap;
+    double per = cv::arcLength(a, true) + cv::arcLength(b, true);
+    m.union_area.u = std::sqrt(std::pow(2 * m.union_area.value * noise.scale_rel, 2) +
+                               std::pow(per * sigma_edge, 2) + std::pow(0.5 * per_overlap * noise.reg, 2));
+    if (m.overlap <= 0) m.union_area.reason = "ok; the regions do not overlap";
+    m.union_area = check_uncertainty(m.union_area, th);
+    return m;
+}
+
+// Union area of two regions of any shape, as masks on ONE common grid.
+// Returns {area_a, area_b, overlap, union} in mm2. The pixel counts obey
+// union = a + b - overlap exactly.
+std::array<double, 4> mosaic_union_area_masks(const cv::Mat& mask_a, const cv::Mat& mask_b,
+                                              double mm_per_px) {
+    cv::Mat both, any;
+    cv::bitwise_and(mask_a, mask_b, both);
+    cv::bitwise_or(mask_a, mask_b, any);
+    double s2 = mm_per_px * mm_per_px;
+    return {cv::countNonZero(mask_a) * s2, cv::countNonZero(mask_b) * s2,
+            cv::countNonZero(both) * s2, cv::countNonZero(any) * s2};
+}
+
 // Linear (DLT) triangulation. P1, P2 = 3x4 projection matrices K[R|t].
 // pts*_px = matching UNDISTORTED pixels. Returns 3D points in the frame and
 // unit of the calibration (the unit of the baseline).
@@ -955,6 +1008,55 @@ GrooveReport groove_from_heightmap(const std::vector<double>& xs, const std::vec
     return rep;
 }
 
+// --- rigid change of coordinates ---------------------------------------------
+
+// x -> R x + t. R = cv::Rodrigues(rvec).
+std::vector<V3> rigid_transform(const std::vector<V3>& points, const V3& rvec, const V3& t) {
+    cv::Matx33d R;
+    cv::Rodrigues(rvec, R);
+    std::vector<V3> out;
+    for (const V3& p : points) out.push_back(R * p + t);
+    return out;
+}
+
+// The same rigid change applied to an oriented plane: (R c + t, R n).
+void transform_plane(const V3& c, const V3& n, const V3& rvec, const V3& t, V3& c_out, V3& n_out) {
+    cv::Matx33d R;
+    cv::Rodrigues(rvec, R);
+    c_out = R * c + t;
+    n_out = R * n;
+}
+
+// Make the normal point to the side of `toward` (for example the sensor).
+V3 orient_normal(const V3& n, const V3& toward) { return n.dot(toward) >= 0 ? n : -n; }
+
+// Depth of points below the oriented plane (c, n): -(p - c) . n.
+std::vector<double> depths_below_plane(const std::vector<V3>& points, const V3& c, const V3& n) {
+    V3 m = unit(n);
+    std::vector<double> d;
+    for (const V3& p : points) d.push_back(-(p - c).dot(m));
+    return d;
+}
+
+// Deepest point below an oriented reference plane, with an orientation check.
+// The value does not change if the points and the plane have the same rigid
+// change of coordinates. Lean: CvMeasure.groove_depth_rigid_invariant.
+Result max_depth_below_plane(const std::vector<V3>& points, const V3& c, const V3& n,
+                             double threshold, const Noise& noise, const Thresholds& th) {
+    std::vector<double> d = depths_below_plane(points, c, n);
+    double dmax = *std::max_element(d.begin(), d.end()), dmin = *std::min_element(d.begin(), d.end());
+    Result r{"max_depth", dmax, "mm", noise.z, ACCEPT, "ok"};
+    if (dmax <= threshold && dmin < -threshold) {
+        r.status = DIFFERENT;
+        r.reason = "the plane normal points into the material; orient the normal "
+                   "toward the sensor with orient_normal";
+    } else if (dmax <= threshold) {
+        r.status = REPEAT;
+        r.reason = fmt("no depth above the threshold %.3f", threshold);
+    }
+    return check_uncertainty(r, th);
+}
+
 // ---------------------------------------------------------------------------
 // TEST CASES - the Python program prints the same lines
 // ---------------------------------------------------------------------------
@@ -1000,7 +1102,140 @@ static void groove_heightmap(const std::vector<double>& depths, std::vector<doub
         }
 }
 
-int main() {
+static std::vector<double> read_numbers(const cv::FileNode& n) {
+    std::vector<double> v;
+    for (const auto& e : n) v.push_back(static_cast<double>(e));
+    return v;
+}
+
+static std::vector<Pt2> read_points(const cv::FileNode& n) {
+    std::vector<Pt2> v;
+    for (const auto& e : n) v.emplace_back(static_cast<double>(e[0]), static_cast<double>(e[1]));
+    return v;
+}
+
+static std::set<std::string> read_strings(const cv::FileNode& n) {
+    std::set<std::string> v;
+    for (const auto& e : n) v.insert(static_cast<std::string>(e));
+    return v;
+}
+
+// T6: shared fixtures. Both programs read the same JSON file, print the same
+// lines and compare them with the expected values in the file.
+// Returns the number of checks that failed.
+static int fixture_suite(const std::string& path) {
+    cv::FileStorage fx(path, cv::FileStorage::READ | cv::FileStorage::FORMAT_JSON);
+    if (!fx.isOpened()) { std::printf("T6.summary | cannot open %s\n", path.c_str()); return 1; }
+    const Thresholds th;
+    const Noise noise;
+    cv::FileNode expn = fx["expected"];
+    const double tol = static_cast<double>(fx["expected_tolerance"]);
+    int failed = 0;
+    auto check = [&](const std::string& name, double value) {
+        double e = static_cast<double>(expn[name]);
+        bool ok = std::abs(value - e) <= tol;
+        failed += ok ? 0 : 1;
+        std::printf("T6.%s = %.3f | expected %.3f | %s\n", name.c_str(), zz(value, 5e-4), e,
+                    ok ? "MATCH" : "MISMATCH");
+    };
+
+    // plate with hole
+    cv::FileNode pl = fx["plate"];
+    const double sigma_pt = noise.edge_px * static_cast<double>(pl["mm_per_px"]);
+    std::vector<Pt2> hole = read_points(pl["hole_points"]), edge = read_points(pl["edge_points"]);
+    Result cl = hole_to_edge_clearance(hole, edge, sigma_pt, noise.scale_rel, th);
+    show_r("T6.plate_clearance", cl);
+    check("clearance_mm", cl.value);
+    CircleFit cf = fit_circle_2d(hole, th);
+    std::vector<double> ea = read_numbers(pl["edge_a"]), eb = read_numbers(pl["edge_b"]);
+    Result seg = hole_to_segment_clearance({cf.center.x, cf.center.y, 0}, cf.radius,
+                                           {ea[0], ea[1], 0}, {eb[0], eb[1], 0});
+    check("segment_clearance_mm", seg.value);
+    const double min_cl = static_cast<double>(pl["min_clearance_mm"]);
+    std::printf("T6.plate_conformance_min_%.1f | %s\n", min_cl, conformance(cl.value, cl.bound, min_cl).c_str());
+
+    // 2D mosaic: union of two tiles in one metric plane
+    cv::FileNode mo = fx["mosaic"];
+    show_s("T6.mosaic_inputs", check_inputs("mosaic_area", read_strings(mo["available_data"])));
+    std::vector<Pt2> ra = read_points(mo["region_a"]), rb = read_points(mo["region_b"]);
+    MosaicArea m = mosaic_union_area(ra, rb, sigma_pt, noise, th);
+    show_r("T6.mosaic_union", m.union_area);
+    check("mosaic_area_a_mm2", m.area_a);
+    check("mosaic_area_b_mm2", m.area_b);
+    check("mosaic_overlap_mm2", m.overlap);
+    check("mosaic_union_mm2", m.union_area.value);
+    check("mosaic_union_identity_mm2", m.area_a + m.area_b - m.overlap - m.union_area.value);
+    const int ppm = static_cast<int>(mo["mask_px_per_mm"]);
+    std::vector<cv::Mat> masks;
+    for (const auto& reg : {ra, rb}) {
+        cv::Mat mk = cv::Mat::zeros(static_cast<int>(mo["mask_rows"]), static_cast<int>(mo["mask_cols"]), CV_8U);
+        cv::rectangle(mk, cv::Point(cvRound(reg[0].x * ppm), cvRound(reg[0].y * ppm)),
+                      cv::Point(cvRound(reg[2].x * ppm) - 1, cvRound(reg[2].y * ppm) - 1), 255, -1);
+        masks.push_back(mk);
+    }
+    std::array<double, 4> mm = mosaic_union_area_masks(masks[0], masks[1], 1.0 / ppm);
+    check("mosaic_union_masks_mm2", mm[3]);
+    check("mosaic_masks_identity_mm2", mm[0] + mm[1] - mm[2] - mm[3]);
+    show_s("T6.FAIL_mosaic_unregistered", check_inputs("mosaic_area", read_strings(mo["FAIL_available_data"])));
+    show_r("T6.FAIL_mosaic_not_convex",
+           mosaic_union_area(read_points(mo["FAIL_region_not_convex"]), rb, sigma_pt, noise, th).union_area);
+    show("T6.naive_sum_double_counts_mm2", m.area_a + m.area_b);
+
+    // 3D: groove depth and a rigid change of coordinates
+    cv::FileNode gr = fx["groove"], rg = fx["rigid"];
+    std::vector<double> xs = read_numbers(gr["xs"]), ys = read_numbers(gr["ys"]);
+    const double x_lo = static_cast<double>(gr["intact_x_below"]), x_hi = static_cast<double>(gr["intact_x_above"]);
+    const double thr = static_cast<double>(gr["threshold"]);
+    cv::Mat1d Z(static_cast<int>(ys.size()), static_cast<int>(xs.size()));
+    cv::Mat1b intact(Z.rows, Z.cols);
+    std::vector<V3> P;
+    std::vector<bool> is_intact;
+    int j = 0;
+    for (const auto& row : gr["z"]) {
+        std::vector<double> zr = read_numbers(row);
+        for (int i = 0; i < Z.cols; ++i) {
+            Z(j, i) = zr[i];
+            intact(j, i) = (xs[i] < x_lo || xs[i] > x_hi) ? 1 : 0;
+            P.emplace_back(xs[i], ys[j], zr[i]);
+            is_intact.push_back(intact(j, i) != 0);
+        }
+        ++j;
+    }
+    GrooveReport g = groove_from_heightmap(xs, ys, Z, intact, thr, noise, th);
+    show_r("T6.groove_max_depth", g.max_depth);
+    check("groove_max_depth_mm", g.max_depth.value);
+    check("removed_volume_mm3", g.volume.value);
+    std::vector<double> rv = read_numbers(rg["rvec"]), tv = read_numbers(rg["t"]);
+    const V3 rvec(rv[0], rv[1], rv[2]), t(tv[0], tv[1], tv[2]);
+    const V3 c = g.plane.centroid, n = g.plane.normal;
+    std::vector<double> d0 = depths_below_plane(P, c, n);
+    std::vector<V3> P2 = rigid_transform(P, rvec, t);
+    V3 c2, n2;
+    transform_plane(c, n, rvec, t, c2, n2);
+    std::vector<double> d1 = depths_below_plane(P2, c2, n2);
+    double change = 0;
+    for (size_t i = 0; i < d0.size(); ++i) change = std::max(change, std::abs(d1[i] - d0[i]));
+    check("depth_change_after_rigid_mm", change);
+    Result moved = max_depth_below_plane(P2, c2, n2, thr, noise, th);
+    show_r("T6.max_depth_after_rigid", moved);
+    check("max_depth_after_rigid_mm", moved.value);
+    check("normal_length_after_rigid", cv::norm(n2));
+    // failure: the plane is fitted again in the new frame and its orientation is lost
+    std::vector<V3> P2_intact;
+    for (size_t i = 0; i < P2.size(); ++i)
+        if (is_intact[i]) P2_intact.push_back(P2[i]);
+    PlaneFit refit = fit_plane_3d(P2_intact, th);
+    show("T6.refit_normal_dot_moved_normal", refit.normal.dot(n2));
+    show_r("T6.FAIL_orientation_lost", max_depth_below_plane(P2, refit.centroid, refit.normal, thr, noise, th));
+    V3 origin2, sensor;
+    transform_plane({0, 0, 0}, {0, 0, 1}, rvec, t, origin2, sensor);
+    show_r("T6.max_depth_after_orient_normal",
+           max_depth_below_plane(P2, refit.centroid, orient_normal(refit.normal, sensor), thr, noise, th));
+    std::printf("T6.summary | %d of the expected-value checks failed\n", failed);
+    return failed;
+}
+
+static int builtin_tests() {
     const Thresholds th;
     const Noise noise;
     const cv::Matx33d K(1000, 0, 640, 0, 1000, 360, 0, 0, 1);
@@ -1213,5 +1448,11 @@ int main() {
     show("T5.bound_formula", clearance_error_bound(0.137, 0.044));
     for (double lim : {18.5, 18.9, 19.5})
         std::printf("T5.conformance_min_%.1f | %s\n", lim, conformance(cl.value, cl.bound, lim).c_str());
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    builtin_tests();
+    if (argc > 1) return fixture_suite(argv[1]) ? 1 : 0;
     return 0;
 }

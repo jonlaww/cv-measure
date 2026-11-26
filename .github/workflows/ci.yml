@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  numerical:
+    name: Numerical tests (Python and C++)
+    # GitHub-hosted runner: a new virtual machine for each job.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install pinned dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ pkg-config libopencv-dev
+          pkg-config --modversion opencv4 | grep -q '^4\.6\.' || { echo "OpenCV C++ is not 4.6.x"; exit 1; }
+          python3 -m pip install -r requirements.txt
+      - name: Build C++, run both implementations on the shared fixtures, compare
+        run: tests/run_numerical.sh
+      - name: Physical validation status (PENDING until reference values exist)
+        run: python3 tools/physical_validation.py | tee results/physical_summary.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: numerical-results-${{ github.sha }}
+          path: results/
+
+  lean:
+    name: Lean proofs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan (the toolchain version comes from lean/lean-toolchain)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: lean/.lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
+      - name: Get the prebuilt mathlib for the pinned revision
+        working-directory: lean
+        run: lake exe cache get
+      - name: lake build and axiom audit
+        run: tests/run_lean.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lean-results-${{ github.sha }}
+          path: results/

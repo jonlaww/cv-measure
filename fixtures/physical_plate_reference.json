@@ -1,0 +1,15 @@
+{
+ "description": "Independent reference measurements of the physical test plate. Fill in the null fields. Use an instrument that is independent of the camera (CMM, micrometer, pin gauges, depth gauge). Do not use a feature that was used for the scale or the camera calibration.",
+ "plate_id": null,
+ "reference_instrument": null,
+ "reference_date": null,
+ "capture_revision": null,
+ "tolerance_mm": 0.05,
+ "features": [
+  {"name": "hole_diameter", "measured_with": "2 * fit_circle_2d radius", "reference_mm": null, "u_reference_mm": null, "measured_mm": null, "u_measured_mm": null},
+  {"name": "hole_to_edge_clearance", "measured_with": "hole_to_edge_clearance", "reference_mm": null, "u_reference_mm": null, "measured_mm": null, "u_measured_mm": null},
+  {"name": "plate_length", "measured_with": "region_metrics length", "reference_mm": null, "u_reference_mm": null, "measured_mm": null, "u_measured_mm": null},
+  {"name": "groove_width", "measured_with": "groove_from_heightmap width", "reference_mm": null, "u_reference_mm": null, "measured_mm": null, "u_measured_mm": null},
+  {"name": "groove_max_depth", "measured_with": "groove_from_heightmap max_depth", "reference_mm": null, "u_reference_mm": null, "measured_mm": null, "u_measured_mm": null}
+ ]
+}

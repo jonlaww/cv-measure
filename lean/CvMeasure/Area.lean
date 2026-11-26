@@ -12,6 +12,10 @@ Scope. Two separate facts are proved.
 NOT proved here: that the two-dimensional Hausdorff measure of a flat triangle
 is `½ |(b - a) × (c - a)|`, and that a shared edge or vertex has zero area.
 They are hypotheses of `surface_area_eq_sum_formula`.
+
+`CvMeasure.Mosaic` shows that each real measure gives an `AreaSpace`
+(`AreaSpace.ofMeasure`), so the additivity theorem holds for real measures
+(`measure_unionAll_eq_sum`).
 -/
 import CvMeasure.Space
 import Mathlib.Data.Set.Basic

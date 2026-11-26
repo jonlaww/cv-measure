@@ -7,6 +7,8 @@ import CvMeasure.Plane
 import CvMeasure.Space
 import CvMeasure.Area
 import CvMeasure.ErrorBounds
+import CvMeasure.Rigid
+import CvMeasure.Mosaic
 
 open CvMeasure
 
@@ -26,3 +28,9 @@ open CvMeasure
 #print axioms conformance_fail
 #print axioms length_error_bound
 #print axioms weighted_sum_error_bound
+#print axioms signedDist_rigid_invariant
+#print axioms groove_depth_rigid_invariant
+#print axioms grooveDepth_neg_normal
+#print axioms mosaic_union_area
+#print axioms mosaic_naive_sum_error
+#print axioms measure_unionAll_eq_sum

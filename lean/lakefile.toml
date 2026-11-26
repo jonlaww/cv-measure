@@ -1,0 +1,10 @@
+name = "cv_measure_lean"
+defaultTargets = ["CvMeasure"]
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "CvMeasure"

@@ -6,7 +6,7 @@ revision of the source that produced it. Reproduce a result with
 
 All results below were produced at revision
 `ef8f112ffa3db6297dab066c30150176c51d6845` in a development sandbox
-(Ubuntu 24.04, 2 cores), not in CI. The CI workflow has not run yet.
+(Ubuntu 24.04, 2 cores). Section 4 has the CI result.
 
 ## 1. Numerical tests — PASS
 
@@ -69,8 +69,19 @@ Command: `python3 tools/physical_validation.py`
 No statement about the accuracy of a capture or a calibration can be made
 until this section has data. See "Physical validation procedure" in `README.md`.
 
-## 4. Continuous integration — NOT RUN
+## 4. Continuous integration — PASS
 
-`.github/workflows/ci.yml` is in the repository. It has not run, because this
-repository has not been pushed to a Git host. The first run can show problems
-that a local run cannot (runner image changes, download failures).
+Repository: https://github.com/jonlaww/cv-measure
+
+| Item | Result |
+| --- | --- |
+| Run | https://github.com/jonlaww/cv-measure/actions/runs/45914955804 |
+| Revision | `90d7626378dbfa3328ed12ecbff954beae9db3fc` |
+| Job `numerical` (fresh ubuntu-24.04 VM) | Success: pinned dependencies installed, C++ built, Python = C++ = expected output |
+| Job `lean` (fresh ubuntu-24.04 VM) | Success: `lake exe cache get`, `lake build`, axiom audit |
+| Physical validation step | Reports PENDING, as designed |
+
+This was the first CI run. Sections 1 and 2 above are from the development
+sandbox at revision `ef8f112`; the CI run repeats both checks from a fresh
+checkout of `90d7626`, which has the same source plus this report.
+For later revisions, read the status of each commit on the Actions page.

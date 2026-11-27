@@ -31,7 +31,8 @@ jobs:
           source .venv/bin/activate
           python3 tools/record_environment.py --label ci-runner
           python3 tools/benchmark.py --label ci-runner --repeats 3 --cold-runs 2
-          cp env/records/ci-runner.json benchmarks/ci-runner.json results/
+          cp env/records/ci-runner.json results/environment_ci-runner.json
+          cp benchmarks/ci-runner.json results/benchmark_ci-runner.json
       - name: Physical validation status (PENDING until reference values exist)
         run: |
           source .venv/bin/activate

@@ -19,13 +19,15 @@ jobs:
         with:
           python-version: "3.13"
       - name: Set up the CPU host with the repository script (no Lean in this job)
-        run: setup/setup_cpu_host.sh --with-accel --no-lean
+        run: setup/setup_cpu_host.sh --with-accel --with-mcp --no-lean
       - name: Build C++, run both implementations on the shared fixtures, compare
         run: source .venv/bin/activate && tests/run_numerical.sh
       - name: CAD-guided inspection (3PT-inspired) and OpenCV baseline on the same synthetic captures
         run: source .venv/bin/activate && tests/run_cad.sh
       - name: Accelerator path, one command (JAX finds no accelerator on this runner)
         run: source .venv/bin/activate && tests/run_accel.sh
+      - name: MCP server, a real client calls each tool (stdio and HTTP API on 127.0.0.1)
+        run: source .venv/bin/activate && tests/run_mcp.sh --backend jax
       - name: Record this runner and benchmark the available configurations
         run: |
           source .venv/bin/activate

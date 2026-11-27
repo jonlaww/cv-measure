@@ -9,6 +9,8 @@ with a built-in error checker. Equivalent implementations in Python and C++
 | `python/cv_measure.py` | Python implementation and built-in tests |
 | `cpp/cv_measure.cpp` | C++17 implementation and built-in tests (same function names) |
 | `lean/` | Lean 4 project `CvMeasure`: specifications and proofs |
+| `mcp_server/server.py`, `mcp_server/client_check.py` | MCP server (lets an agent or a script call the tools of this repository) and a client that tests it |
+| `docs/GOOGLE_SETUP.md`, `notebooks/colab_tpu_check.ipynb`, `setup/setup_google_host.sh` | Use and test on Colab, a Cloud TPU VM and Antigravity |
 | `python/cad_inspect.py`, `cpp/cad_inspect.cpp` | Optional CAD-guided inspection mode and the OpenCV baseline (same function names) |
 | `fixtures/measurements.json` | Shared synthetic inputs and expected values (read by both programs) |
 | `fixtures/cad/` | Reference CAD model, cameras, 8 synthetic captures, and the empty real-capture comparison file |
@@ -65,6 +67,7 @@ CI runs this same script on a fresh virtual machine.
 ```bash
 tests/run_numerical.sh      # 1.  build C++, run both programs on the shared fixtures, compare
 tests/run_cad.sh            # 1b. CAD-guided inspection (3PT-inspired) and the OpenCV baseline, same captures
+tests/run_mcp.sh            # 1c. MCP server: a real client calls each tool (stdio and HTTP API); needs requirements-mcp.txt
 tests/run_lean.sh           # 2.  `lake build` in lean/ and the axiom audit
 python3 tools/physical_validation.py    # 3. physical validation status
 python3 tools/compare_methods.py
@@ -202,3 +205,19 @@ runners. Each job starts in a new virtual machine with a fresh checkout.
   revision, runs `lake build`, and audits the axioms.
 
 Both jobs upload `results/` as an artifact named with the commit SHA.
+
+## Use from an agent or a script (MCP server), and on Google systems
+
+`mcp_server/server.py` gives 5 tools: `revision`, `environment`,
+`run_numerical_checks`, `run_cad_inspection` and `measure`. Each measurement
+comes back with value, units, uncertainty, decision status and reason.
+
+```bash
+python3 -m pip install -r requirements-mcp.txt     # or: setup/setup_cpu_host.sh --with-mcp
+tests/run_mcp.sh                                   # a real client calls each tool: stdio, then HTTP on 127.0.0.1
+python3 mcp_server/server.py --http                # HTTP API at http://127.0.0.1:8765/mcp (this machine only, no authentication)
+```
+
+Instructions for Colab (TPU runtime), a Cloud TPU VM with an SSH tunnel, and
+Antigravity: `docs/GOOGLE_SETUP.md`. That file states what was tested and what
+was not. On 2026-11-27 nothing in this repository was run on a real TPU.

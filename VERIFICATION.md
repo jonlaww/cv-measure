@@ -195,3 +195,18 @@ decision status (`T7.*` in `tests/expected_output.txt`, `status_check.*` and
 | Found during the review: line fit of identical points; circle fit of collinear points | ACCEPT; unhandled exception (Python) | COLLECT_DIFFERENT_DATA |
 
 No Lean theorem changed. The new checks are runtime code and are not proved.
+
+## MCP server — PASS on CPU; Google systems NOT TESTED
+
+Command: `tests/run_mcp.sh` (also a CI step).
+
+| Item | Result |
+| --- | --- |
+| Client | The `Client` class of the `mcp` package 2.3.0 (a real MCP client, not a mock) |
+| Transports | stdio, and HTTP on 127.0.0.1 (Streamable HTTP) |
+| Tools found | 5 of 5 |
+| `run_numerical_checks` through the client | 150 of 150 lines match |
+| `run_cad_inspection`, scene `flat`, NumPy and JAX (CPU) | 34 result keys, value and status agree with the stored expected results |
+| `measure`: end of an edge, plane of one position, hole outside the outline, missing input | Value and status arrive at the client as expected (4.831 ACCEPT; 3 rejections with no value) |
+| Python 3.10 with NumPy 2.2.6, OpenCV 5.1.0, JAX 0.6.2 (not the pinned versions) | Same results |
+| Real TPU (Colab or Cloud TPU VM), Google authentication, Antigravity | NOT TESTED: see the table in `docs/GOOGLE_SETUP.md` |

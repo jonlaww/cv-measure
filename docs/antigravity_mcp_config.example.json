@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "cv-measure": {
+      "command": "/ABSOLUTE/PATH/TO/cv-measure/.venv/bin/python",
+      "args": ["/ABSOLUTE/PATH/TO/cv-measure/mcp_server/server.py"],
+      "cwd": "/ABSOLUTE/PATH/TO/cv-measure",
+      "timeoutSeconds": 600
+    },
+    "cv-measure-tpu-vm": {
+      "serverUrl": "http://127.0.0.1:8765/mcp",
+      "timeoutSeconds": 600,
+      "disabled": true
+    }
+  }
+}

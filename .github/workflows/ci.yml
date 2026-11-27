@@ -26,8 +26,12 @@ jobs:
           python3 -m pip install -r requirements.txt
       - name: Build C++, run both implementations on the shared fixtures, compare
         run: tests/run_numerical.sh
+      - name: CAD-guided inspection and OpenCV baseline on the same synthetic captures
+        run: tests/run_cad.sh
       - name: Physical validation status (PENDING until reference values exist)
-        run: python3 tools/physical_validation.py | tee results/physical_summary.txt
+        run: |
+          python3 tools/physical_validation.py | tee results/physical_summary.txt
+          python3 tools/compare_methods.py | tee results/method_comparison_summary.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

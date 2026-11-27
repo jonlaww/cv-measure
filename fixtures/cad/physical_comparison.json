@@ -1,0 +1,17 @@
+{
+ "description": "CAD-guided inspection against the OpenCV baseline on REAL captures. Fill in the null fields. Both methods must use the same captures. The reference values must come from an instrument that is independent of the cameras, and the features must not be used for calibration or scale.",
+ "plate_id": null,
+ "reference_instrument": null,
+ "target_hardware": null,
+ "capture_revision": null,
+ "tolerance_mm": 0.05,
+ "timing_s": {"cad_guided": null, "baseline": null, "views": null},
+ "features": [
+  {"name": "length", "reference_mm": null, "u_reference_mm": null, "cad_mm": null, "u_cad_mm": null, "baseline_mm": null, "u_baseline_mm": null},
+  {"name": "width", "reference_mm": null, "u_reference_mm": null, "cad_mm": null, "u_cad_mm": null, "baseline_mm": null, "u_baseline_mm": null},
+  {"name": "H1_diameter", "reference_mm": null, "u_reference_mm": null, "cad_mm": null, "u_cad_mm": null, "baseline_mm": null, "u_baseline_mm": null},
+  {"name": "H2_diameter", "reference_mm": null, "u_reference_mm": null, "cad_mm": null, "u_cad_mm": null, "baseline_mm": null, "u_baseline_mm": null},
+  {"name": "H1_to_edge0", "reference_mm": null, "u_reference_mm": null, "cad_mm": null, "u_cad_mm": null, "baseline_mm": null, "u_baseline_mm": null},
+  {"name": "H1_H2_distance", "reference_mm": null, "u_reference_mm": null, "cad_mm": null, "u_cad_mm": null, "baseline_mm": null, "u_baseline_mm": null}
+ ]
+}

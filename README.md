@@ -9,7 +9,9 @@ with a built-in error checker. Equivalent implementations in Python and C++
 | `python/cv_measure.py` | Python implementation and built-in tests |
 | `cpp/cv_measure.cpp` | C++17 implementation and built-in tests (same function names) |
 | `lean/` | Lean 4 project `CvMeasure`: specifications and proofs |
+| `python/cad_inspect.py`, `cpp/cad_inspect.cpp` | Optional CAD-guided inspection mode and the OpenCV baseline (same function names) |
 | `fixtures/measurements.json` | Shared synthetic inputs and expected values (read by both programs) |
+| `fixtures/cad/` | Reference CAD model, cameras, 8 synthetic captures, and the empty real-capture comparison file |
 | `fixtures/physical_plate_reference.json` | Independent reference measurements of the physical plate (empty: pending) |
 | `tests/` | Test runners and the expected output |
 | `tools/` | Fixture generator and physical validation |
@@ -49,6 +51,9 @@ python3 -m pip install -r requirements.txt
 # 1. numerical tests: build C++, run both programs on the shared fixtures, compare
 tests/run_numerical.sh
 
+# 1b. CAD-guided inspection and the OpenCV baseline on the same captures
+tests/run_cad.sh
+
 # 2. Lean proofs
 curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
 export PATH="$HOME/.elan/bin:$PATH"
@@ -57,6 +62,7 @@ tests/run_lean.sh                   # runs `lake build` in lean/ and audits the 
 
 # 3. physical validation status
 python3 tools/physical_validation.py
+python3 tools/compare_methods.py
 ```
 
 Each runner writes a summary with the Git revision to `results/` (not tracked).
@@ -77,6 +83,51 @@ The exit code is 1 if an expected value of the fixture suite does not match.
 To change the shared fixtures, edit `tools/make_fixtures.py`, run it, run both
 programs, examine the differences, and then update `tests/expected_output.txt`
 in the same commit.
+
+## CAD-guided inspection mode (optional)
+
+`cad_inspect` uses a reference CAD model to identify each rigid part, estimate
+its pose from calibrated RGB or monochrome views, locate the measurement
+regions, and measure each feature from the observed image edges. It reports
+the as-built value, the nominal CAD value and the signed deviation, and it
+flags features with insufficient visibility and poses that are ambiguous.
+
+The stage structure follows 3PT (Kalra et al., "3D-Object Perception
+Transformer", CVPR 2026): detection conditioned on the CAD model, object
+generation from several views, and render-and-compare refinement on edges
+with multi-view PnP and hypothesis scoring. This is NOT 3PT. It has no learned
+model. The detector is a blob detector plus a chamfer search over rotations,
+so it needs parts that separate from the background. 3PT works in clutter;
+this does not.
+
+The pose only locates the regions. The part plane comes from the agreement of
+the views, and each dimension comes from observed edges. A pose is accurate to
+some tenths of a millimetre; that is not sufficient for a 0.05 mm tolerance.
+
+```bash
+python3 python/cad_inspect.py fixtures/cad/inspection.json results/cad_python.json
+build/cad_inspect fixtures/cad/inspection.json results/cad_cpp.json
+```
+
+Each program runs the CAD-guided mode and the OpenCV baseline (one view,
+threshold, contours, homography from four fiducials) on the same captures and
+prints the timing on standard error.
+
+To use real captures, write a file with the same structure as
+`fixtures/cad/inspection.json`: `cad` (outline, holes, features with nominal
+and tolerance), `scenes` with one entry for each capture set (`views`: image
+file, `K`, `R`, `t` from your calibration, world to camera, images already
+undistorted), `fiducials_mm`, `baseline_view`, and
+`calibration_rel_uncertainty`. Leave out `reference_synthetic`, `true_pose`
+and `occluders`. To compare the two methods on real captures, enter the
+independent reference dimensions, both results and the timing on the target
+hardware in `fixtures/cad/physical_comparison.json` and run
+`python3 tools/compare_methods.py`. Until then it reports `PENDING`.
+
+Limits: planar parts (the top face only), bright part on a dark background,
+at least 3 views for an object and 2 for a feature, no Lean proofs for this
+mode. `InspectConfig.edge_blur_px` corrects a known bias of circular edges;
+its default is for the synthetic captures, so measure it for your optics.
 
 ## Physical validation procedure
 

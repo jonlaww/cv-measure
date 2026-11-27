@@ -1057,6 +1057,7 @@ Result max_depth_below_plane(const std::vector<V3>& points, const V3& c, const V
     return check_uncertainty(r, th);
 }
 
+#ifndef CV_MEASURE_NO_MAIN   // cad_inspect.cpp includes this file for its functions only
 // ---------------------------------------------------------------------------
 // TEST CASES - the Python program prints the same lines
 // ---------------------------------------------------------------------------
@@ -1456,3 +1457,4 @@ int main(int argc, char** argv) {
     if (argc > 1) return fixture_suite(argv[1]) ? 1 : 0;
     return 0;
 }
+#endif  // CV_MEASURE_NO_MAIN

@@ -990,8 +990,19 @@ static std::string fmt_result(const Result& r) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::printf("usage: cad_inspect fixtures/cad/inspection.json [results.json]\n"); return 2; }
+    if (argc < 2) {
+        std::printf("usage: cad_inspect fixtures/cad/inspection.json [results.json] [--bench N] [--scene NAME]\n");
+        return 2;
+    }
     const std::string path = argv[1];
+    int bench_n = -1;
+    std::string only_scene, out_json;
+    for (int i = 2; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--bench" && i + 1 < argc) bench_n = std::atoi(argv[++i]);
+        else if (a == "--scene" && i + 1 < argc) only_scene = argv[++i];
+        else out_json = a;
+    }
     cv::FileStorage fx(path, cv::FileStorage::READ | cv::FileStorage::FORMAT_JSON);
     if (!fx.isOpened()) { std::printf("cannot open %s\n", path.c_str()); return 2; }
     const std::string folder = path.substr(0, path.find_last_of('/'));
@@ -1013,8 +1024,37 @@ int main(int argc, char** argv) {
     auto seconds = [](std::chrono::steady_clock::time_point t0) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     };
+    if (bench_n >= 0) {
+        // Timing mode: load one scene once, run the inspection 1 + N times, print one JSON line.
+        const std::string sname = only_scene.empty() ? static_cast<std::string>(fx["scene_order"][0]) : only_scene;
+        auto t0 = std::chrono::steady_clock::now();
+        std::vector<Camera> cams = load_cameras(fx["scenes"][sname], folder);
+        double load_s = seconds(t0), err = 0;
+        std::vector<double> runs;
+        std::vector<FeatureResult> feats;
+        for (int i = 0; i <= bench_n; ++i) {
+            std::vector<PoseResult> poses;
+            feats.clear();
+            t0 = std::chrono::steady_clock::now();
+            inspect(cams, cad, noise, th, cfg, poses, feats);
+            runs.push_back(seconds(t0));
+        }
+        std::string vals;
+        for (size_t i = 0; i < feats.size(); ++i) {
+            const FeatureResult& fr = feats[i];
+            if (has_truth) err = std::max(err, std::abs(fr.as_built.value - static_cast<double>(truth[fr.part][fr.feature])));
+            vals += fmt("%s\"%s.%s\": %.9f", i ? ", " : "", fr.part.c_str(), fr.feature.c_str(), fr.as_built.value);
+        }
+        std::string warm;
+        for (size_t i = 1; i < runs.size(); ++i) warm += fmt("%s%.6f", i > 1 ? ", " : "", runs[i]);
+        std::printf("{\"backend\": {\"backend\": \"c++\", \"platform\": \"cpu\"}, \"load_s\": %.6f, \"first_run_s\": %.6f, "
+                    "\"warm_runs_s\": [%s], \"max_abs_error_mm\": %s, \"values\": {%s}, \"ops\": {}}\n",
+                    load_s, runs[0], warm.c_str(), has_truth ? fmt("%.9f", err).c_str() : "null", vals.c_str());
+        return 0;
+    }
     for (const auto& sn : fx["scene_order"]) {
         const std::string sname = static_cast<std::string>(sn);
+        if (!only_scene.empty() && sname != only_scene) continue;
         cv::FileNode scene = fx["scenes"][sname];
         std::vector<Camera> cams = load_cameras(scene, folder);
         std::vector<PoseResult> poses;
@@ -1090,8 +1130,8 @@ int main(int argc, char** argv) {
         std::printf("summary | %d CAD-guided features outside %.2f mm of the synthetic reference or not accepted\n", failed, limit);
     else
         std::printf("summary | no reference values in the fixture file; accuracy is not evaluated\n");
-    if (argc > 2) {
-        std::ofstream f(argv[2]);
+    if (!out_json.empty()) {
+        std::ofstream f(out_json);
         f << "{\n \"values\": {\n";
         for (size_t i = 0; i < values.size(); ++i)
             f << fmt("  \"%s\": %.9f%s\n", values[i].first.c_str(), values[i].second, i + 1 < values.size() ? "," : "");

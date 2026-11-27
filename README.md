@@ -15,6 +15,11 @@ with a built-in error checker. Equivalent implementations in Python and C++
 | `fixtures/physical_plate_reference.json` | Independent reference measurements of the physical plate (empty: pending) |
 | `tests/` | Test runners and the expected output |
 | `tools/` | Fixture generator and physical validation |
+| `python/accel.py` | Optional JAX backend for the two tensor operations of the CAD-guided mode |
+| `setup/setup_cpu_host.sh` | Reproducible setup of the CPU host (also used by CI) |
+| `env/records/` | Recorded hardware and dependency versions of each host |
+| `benchmarks/` | Benchmark results of each host |
+| `docs/3PT_PORT_ASSESSMENT.md` | Access check for the original 3PT model, and where its operations would run |
 | `.github/workflows/ci.yml` | Continuous integration |
 | `VERIFICATION.md` | Results, each with the Git revision that produced it |
 
@@ -38,32 +43,63 @@ with a built-in error checker. Equivalent implementations in Python and C++
 | Lean | `leanprover/lean4:v4.36.0` | `lean/lean-toolchain` |
 | mathlib | tag `v4.36.0`, commit `fc4f59e577feb1a4956671bc04ac18aaaf8cd842` | `lean/lake-manifest.json` |
 
-## Run locally (the same commands as CI)
+## Hardware and setup
 
-Ubuntu 24.04:
+The core 2D and 3D measurement pipeline needs a CPU host only: Python, C++,
+OpenCV and Lean 4. An accelerator (for example a Google TPU through JAX) is
+optional and is used by one optional mode only.
+
+On the CPU host (Ubuntu 24.04, `python3` = Python 3.13):
 
 ```bash
-# dependencies
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends g++ pkg-config libopencv-dev
-python3 -m pip install -r requirements.txt
-
-# 1. numerical tests: build C++, run both programs on the shared fixtures, compare
-tests/run_numerical.sh
-
-# 1b. CAD-guided inspection and the OpenCV baseline on the same captures
-tests/run_cad.sh
-
-# 2. Lean proofs
-curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+setup/setup_cpu_host.sh                 # core: compiler, OpenCV C++ 4.6, .venv with pinned packages, elan, mathlib cache
+setup/setup_cpu_host.sh --with-accel    # also JAX for the optional accelerator path
+source .venv/bin/activate
 export PATH="$HOME/.elan/bin:$PATH"
-(cd lean && lake exe cache get)     # prebuilt mathlib for the pinned revision
-tests/run_lean.sh                   # runs `lake build` in lean/ and audits the axioms
+```
 
-# 3. physical validation status
-python3 tools/physical_validation.py
+CI runs this same script on a fresh virtual machine.
+
+## Run locally (the same commands as CI)
+
+```bash
+tests/run_numerical.sh      # 1.  build C++, run both programs on the shared fixtures, compare
+tests/run_cad.sh            # 1b. CAD-guided inspection (3PT-inspired) and the OpenCV baseline, same captures
+tests/run_lean.sh           # 2.  `lake build` in lean/ and the axiom audit
+python3 tools/physical_validation.py    # 3. physical validation status
 python3 tools/compare_methods.py
 ```
+
+## Record the hardware, test the accelerator, benchmark
+
+Run these on each host that you use, and commit the two files they write.
+They record what the host actually has; nothing is assumed.
+
+```bash
+python3 tools/record_environment.py --label my-host    # writes env/records/my-host.json
+tests/run_accel.sh                                      # one inspection; prints where each operation ran
+python3 tools/benchmark.py --label my-host              # writes benchmarks/my-host.json
+```
+
+On a host with access to a TPU:
+
+1. Install the JAX build that your TPU runtime documents, in place of the CPU
+   pin in `requirements-accel.txt`.
+2. `python3 tools/record_environment.py --label tpu-host --tpu-type "<type>" --tpu-memory-gb <n> --runtime "<image>"`.
+   The record takes the device type, count and memory from the JAX runtime.
+   The three options are for values that the runtime does not report; the
+   record marks them as entered by hand.
+3. `tests/run_accel.sh --require` has exit code 3 unless an operation ran on a
+   GPU or TPU. Its table shows where each operation ran.
+4. `python3 tools/benchmark.py --label tpu-host --transfer-cmd "<command that sends {files} to the accelerator>"`
+   measures the cloud transfer time separately.
+
+The benchmark reports cold start (a new process up to its first finished
+inspection) separately from warm latency (median of repeated inspections in
+one process). `benchmarks/dev-sandbox.json` is the development sandbox: 2 CPU
+cores, no accelerator. No TPU has been used by this project yet. See
+`docs/3PT_PORT_ASSESSMENT.md` for the access check of the original 3PT model:
+it is not available, so the CAD-guided mode here is 3PT-inspired, not a port.
 
 Each runner writes a summary with the Git revision to `results/` (not tracked).
 Commit your changes before you run the tests, so the revision in the summary

@@ -1,0 +1,4 @@
+# Optional. Only for the accelerator path of the CAD-guided mode (python/accel.py).
+# This pin is the CPU build from PyPI. On a TPU host, install the JAX build that
+# your TPU runtime documents, then run tools/record_environment.py to record it.
+jax==0.12.1

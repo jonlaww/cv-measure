@@ -124,3 +124,30 @@ Pending, in `fixtures/cad/physical_comparison.json` (`python3 tools/compare_meth
 - Independent reference dimensions of the physical parts.
 - Timing on the target hardware.
 
+## 6. Hardware record, accelerator path and benchmark
+
+Commands: `python3 tools/record_environment.py`, `tests/run_accel.sh`, `python3 tools/benchmark.py`.
+
+| Item | Result |
+| --- | --- |
+| Original 3PT model (code, weights, license) | NOT AVAILABLE. Checked 2026-11-27, see `docs/3PT_PORT_ASSESSMENT.md`. The CAD-guided mode is 3PT-inspired, not a port. |
+| Core pipeline on CPU only | Yes. JAX is optional and is not in `requirements.txt`. |
+| Recorded host | `env/records/dev-sandbox.json`: Intel Xeon 2.10 GHz, 2 cores, 7.8 GB, Ubuntu 24.04.5, Python 3.13.18, NumPy 2.5.3, OpenCV 5.0.0 (Python) and 4.6.0 (C++), g++ 13.3.0, Lean 4.36.0, JAX 0.12.1 |
+| TPU type, memory, runtime | NOT RECORDED. No TPU session has been used by this project. The record tool writes them when it runs on a TPU host. |
+| Accelerator path, one command | PASS on CPU: values within 6.6e-6 mm of the NumPy path. Both tensor operations ran through JAX on the CPU. On an accelerator: NOT TESTED. |
+
+Benchmark of identical captures (scene `flat`, 4 views, 2.93 MB), `benchmarks/dev-sandbox.json`:
+
+| Configuration | Tensor operations on | Cold start (s) | Warm latency (s) | Largest error against the synthetic reference (mm) |
+| --- | --- | --- | --- | --- |
+| C++ | CPU | 0.50 | 0.41 | 0.0146 |
+| Python, NumPy | CPU | 3.94 | 3.57 | 0.0146 |
+| Python, JAX | CPU (no accelerator found) | 4.64 | 2.65 | 0.0146 |
+| Python, JAX on a TPU | | PENDING | PENDING | PENDING |
+
+- Cloud transfer time: not applicable here (all on one host). PENDING for a remote TPU.
+- Error against an independent physical reference: PENDING for all configurations.
+- Context only, not comparable (other task, data and hardware): the 3PT paper
+  reports 30.5 s per scene on an NVIDIA H100 for BOP-Industrial, and 1.6 s for
+  5 instances when the object class is known.
+

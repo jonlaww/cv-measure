@@ -1,0 +1,37 @@
+{
+ "label": "dev-sandbox",
+ "recorded_utc": "2026-11-27T14:25:32Z",
+ "git_revision": "baa62ed48f5de16b9c89d66876924f69d2ae4851",
+ "host": {
+  "cpu_model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cpu_count": 2,
+  "memory_gb": 7.8,
+  "os": "Ubuntu 24.04.5 LTS",
+  "kernel": "6.18.44-fc-v880",
+  "machine": "x86_64"
+ },
+ "versions": {
+  "python": "3.13.18",
+  "numpy": "2.5.3",
+  "opencv_python": "5.0.0",
+  "gxx": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "opencv_cpp": "4.6.0+dfsg-13.1ubuntu1",
+  "lean": "Lean (version 4.36.0, x86_64-unknown-linux-gnu, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)",
+  "mathlib_revision": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+  "jax": "0.12.1",
+  "jaxlib": "0.12.1"
+ },
+ "accelerator": {
+  "jax_installed": true,
+  "platform": "cpu",
+  "device_kind": "cpu",
+  "device_count": 1,
+  "memory_stats_from_runtime": null,
+  "is_accelerator": false
+ },
+ "entered_by_hand": {
+  "tpu_type": null,
+  "tpu_memory_gb": null,
+  "runtime": null
+ }
+}

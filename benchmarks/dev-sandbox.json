@@ -1,0 +1,181 @@
+{
+ "label": "dev-sandbox",
+ "recorded_utc": "2026-11-27T14:25:39Z",
+ "git_revision": "baa62ed48f5de16b9c89d66876924f69d2ae4851",
+ "captures": {
+  "scene": "flat",
+  "views": 4,
+  "payload_bytes": 2928080
+ },
+ "cloud_transfer_s": null,
+ "cloud_transfer_note": "not applicable: all configurations ran on this host",
+ "physical_reference_error_mm": null,
+ "physical_reference_note": "PENDING: no independent physical reference exists",
+ "published_context_s": {
+  "3PT on BOP-Industrial, NVIDIA H100, average per scene": 30.5,
+  "3PT bin picking, known class, 50 instances": 11.5,
+  "3PT bin picking, known class, 5 instances": 1.6
+ },
+ "configurations": {
+  "cpp-cpu": {
+   "status": "ok",
+   "tensor_operations_ran_on": "CPU",
+   "backend": {
+    "backend": "c++",
+    "platform": "cpu"
+   },
+   "cold_start_s": 0.49682746000002,
+   "cold_start_runs_s": [
+    0.5789622620000046,
+    0.48122740399998065,
+    0.49682746000002
+   ],
+   "first_inspection_in_process_s": 0.5572,
+   "warm_latency_s": 0.407107,
+   "warm_runs_s": [
+    0.441612,
+    0.529146,
+    0.407107,
+    0.394203,
+    0.360795
+   ],
+   "image_load_s": 0.081947,
+   "max_abs_error_vs_synthetic_reference_mm": 0.014591187,
+   "max_abs_difference_from_first_configuration_mm": 0.0,
+   "operations": {}
+  },
+  "python-numpy-cpu": {
+   "status": "ok",
+   "tensor_operations_ran_on": "CPU",
+   "backend": {
+    "backend": "numpy",
+    "platform": "cpu",
+    "device_kind": "cpu",
+    "device_count": 1,
+    "memory": null
+   },
+   "cold_start_s": 3.9397720800000116,
+   "cold_start_runs_s": [
+    3.4554628930000035,
+    4.094042290000004,
+    3.9397720800000116
+   ],
+   "first_inspection_in_process_s": 3.5952884249999784,
+   "warm_latency_s": 3.5717874160000065,
+   "warm_runs_s": [
+    4.147461216000011,
+    3.553829307000001,
+    3.943906415000015,
+    3.5717874160000065,
+    3.4437651859999505
+   ],
+   "image_load_s": 0.06544517099996483,
+   "max_abs_error_vs_synthetic_reference_mm": 0.014591186515423793,
+   "max_abs_difference_from_first_configuration_mm": 4.845759349336731e-10,
+   "operations": {
+    "canny_and_distance_transform": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 1.0,
+     "seconds_per_run": 0.04506929799999852
+    },
+    "blob_detection_and_triangulation": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 1.0,
+     "seconds_per_run": 0.009022741399985535
+    },
+    "coarse_pose_scoring": {
+     "where": "cpu host (NumPy)",
+     "calls_per_run": 4.0,
+     "seconds_per_run": 1.8109359766000126
+    },
+    "cad_edge_projection": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 816.0,
+     "seconds_per_run": 0.06282420559969068
+    },
+    "edge_search": {
+     "where": "cpu host (NumPy)",
+     "calls_per_run": 816.0,
+     "seconds_per_run": 0.8092538060002312
+    },
+    "pose_solve_gauss_newton": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 101.0,
+     "seconds_per_run": 0.08619230199998355
+    },
+    "plane_refinement_and_fits": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 2.0,
+     "seconds_per_run": 0.3388807713999086
+    }
+   }
+  },
+  "python-jax": {
+   "status": "ok",
+   "tensor_operations_ran_on": "CPU",
+   "backend": {
+    "backend": "jax",
+    "jax_version": "0.12.1",
+    "platform": "cpu",
+    "device_kind": "cpu",
+    "device_count": 1,
+    "memory": null
+   },
+   "cold_start_s": 4.63634351099995,
+   "cold_start_runs_s": [
+    4.63634351099995,
+    4.330917817,
+    4.912483398000006
+   ],
+   "first_inspection_in_process_s": 3.421629672999984,
+   "warm_latency_s": 2.653582871000026,
+   "warm_runs_s": [
+    2.6523412129999997,
+    2.797339204000025,
+    2.7183990500000164,
+    2.3510404569999537,
+    2.653582871000026
+   ],
+   "image_load_s": 0.0676816579999695,
+   "max_abs_error_vs_synthetic_reference_mm": 0.014588434877721213,
+   "max_abs_difference_from_first_configuration_mm": 6.623496899393899e-06,
+   "operations": {
+    "canny_and_distance_transform": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 1.0,
+     "seconds_per_run": 0.04883098099999188
+    },
+    "blob_detection_and_triangulation": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 1.0,
+     "seconds_per_run": 0.008495663799988052
+    },
+    "coarse_pose_scoring": {
+     "where": "JAX on cpu (cpu)",
+     "calls_per_run": 4.0,
+     "seconds_per_run": 0.5177706423999894
+    },
+    "cad_edge_projection": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 816.0,
+     "seconds_per_run": 0.06602061280029829
+    },
+    "edge_search": {
+     "where": "JAX on cpu (cpu)",
+     "calls_per_run": 816.0,
+     "seconds_per_run": 0.9744392977996199
+    },
+    "pose_solve_gauss_newton": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 101.0,
+     "seconds_per_run": 0.08233865919999062
+    },
+    "plane_refinement_and_fits": {
+     "where": "cpu host (NumPy / OpenCV)",
+     "calls_per_run": 2.0,
+     "seconds_per_run": 0.3350624580000613
+    }
+   }
+  }
+ }
+}

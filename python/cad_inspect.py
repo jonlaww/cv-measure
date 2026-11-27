@@ -21,6 +21,7 @@ checks of cv_measure.py. A C++ twin is in cpp/cad_inspect.cpp.
 
 Run:  python3 python/cad_inspect.py fixtures/cad/inspection.json [results.json]
 """
+import argparse
 import json
 import math
 import os
@@ -31,9 +32,21 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+import accel
+
 from cv_measure import (ACCEPT, DIFFERENT, NAN, REPEAT, Noise, Result, Thresholds,
                         check_uncertainty, conformance, fit_circle_2d, fit_line_2d,
                         plane_homography, pixels_to_plane)
+
+
+BACKEND = accel.NumpyBackend()      # the two tensor operations run here; see accel.py
+
+
+def set_backend(name):
+    """"none" = NumPy on the CPU host (default). "jax" = JAX on the device that JAX finds."""
+    global BACKEND
+    BACKEND = accel.get_backend(name)
+    return BACKEND
 
 
 @dataclass
@@ -240,29 +253,23 @@ def rotation_angle_deg(Ra, Rb):
 def coarse_poses(cams, dts, pts, centroid, X0, rots, cfg):
     """Score each rotation hypothesis by the mean truncated distance from the
     projected CAD edge samples to the nearest image edge (chamfer distance).
-    Returns the top-K hypotheses [(score, R, t)], lower score = better."""
+    Returns the top-K hypotheses [(score, R, t)], lower score = better.
+    dts: distance transforms of all views, shape (views, rows, cols)."""
     M = np.array([p.X for p in pts])
+    Rs = np.asarray(rots)
+    ts = X0 - Rs @ centroid
+    with accel.op("coarse_pose_scoring", BACKEND.where):
+        scores = BACKEND.coarse_scores(Rs, ts, M, np.array([c.P for c in cams]), dts)
     scored = []
-    for R in rots:
-        n = R[:, 2]
-        if any(n @ (c.C - X0) <= 0.17 * np.linalg.norm(c.C - X0) for c in cams):
+    for k, R in enumerate(rots):
+        if any(R[:, 2] @ (c.C - X0) <= 0.17 * np.linalg.norm(c.C - X0) for c in cams):
             continue                                  # the top face must face each camera
-        t = X0 - R @ centroid
-        Xw = M @ R.T + t
-        total = 0.0
-        for c, dt in zip(cams, dts):
-            px = np.rint(c.project(Xw)).astype(int)
-            h, w = dt.shape
-            ok = (px[:, 0] >= 0) & (px[:, 0] < w) & (px[:, 1] >= 0) & (px[:, 1] < h)
-            d = np.full(len(px), 20.0)
-            d[ok] = np.minimum(dt[px[ok, 1], px[ok, 0]], 20.0)
-            total += d.mean()
-        scored.append((total / len(cams), R, t))
-    scored.sort(key=lambda s: s[0])
+        scored.append((float(scores[k]), R, ts[k]))
+    scored.sort(key=lambda q: q[0])
     keep = []
-    for s in scored:
-        if all(rotation_angle_deg(s[1], k[1]) >= cfg.min_hyp_angle_deg for k in keep):
-            keep.append(s)
+    for q in scored:
+        if all(rotation_angle_deg(q[1], k[1]) >= cfg.min_hyp_angle_deg for k in keep):
+            keep.append(q)
             if len(keep) == cfg.top_k:
                 break
     return keep
@@ -287,21 +294,22 @@ def observe(cams, pts, R, t, half_range, cfg):
     the signed offset of the image edge along that normal.
     Returns a list of (view, point index, pixel, normal, offset)."""
     obs = []
+    X = np.array([mp.X for mp in pts])
+    T = np.array([mp.T for mp in pts])
     for v, c in enumerate(cams):
         if R[:, 2] @ (c.C - t) <= 0:
             continue
-        for i, mp in enumerate(pts):
-            Xw = R @ mp.X + t
-            p = c.project(Xw)[0]
-            q = c.project(Xw + 0.5 * (R @ mp.T))[0]
-            tan = q - p
-            ln = np.linalg.norm(tan)
-            if ln < 1e-9:
-                continue
-            nrm = np.array([-tan[1], tan[0]]) / ln
-            found, off = edge_search(c.gray, p, nrm, half_range, cfg.min_gradient)
-            if found:
-                obs.append((v, i, p, nrm, off))
+        with accel.op("cad_edge_projection"):
+            Xw = X @ R.T + t
+            p = c.project(Xw)
+            tan = c.project(Xw + 0.5 * (T @ R.T)) - p
+            ln = np.linalg.norm(tan, axis=1)
+            good = ln >= 1e-9
+            nrm = np.column_stack([-tan[:, 1], tan[:, 0]]) / np.where(good, ln, 1.0)[:, None]
+        with accel.op("edge_search", BACKEND.where):
+            found, off = BACKEND.edge_offsets(c.gray, p, nrm, half_range, cfg.min_gradient)
+        for i in np.nonzero(found & good)[0]:
+            obs.append((v, int(i), p[i], nrm[i], float(off[i])))
     return obs
 
 
@@ -320,6 +328,11 @@ def refine_step(cams, pts, R, t, half_range, cfg):
     obs = observe(cams, pts, R, t, half_range, cfg)
     if len(obs) < 12:
         return R, t, None
+    with accel.op("pose_solve_gauss_newton"):
+        return _solve_pose_step(cams, pts, obs, R, t)
+
+
+def _solve_pose_step(cams, pts, obs, R, t):
     X = np.array([pts[o[1]].X for o in obs])
     vi = np.array([o[0] for o in obs])
     p0 = np.array([o[2] for o in obs])
@@ -563,6 +576,11 @@ def feature_groups(fdef):
 
 def measure_part(cams, part_name, part, pose, noise, th, cfg):
     """As-built value, nominal value and signed deviation for each CAD feature."""
+    with accel.op("plane_refinement_and_fits"):
+        return _measure_part(cams, part_name, part, pose, noise, th, cfg)
+
+
+def _measure_part(cams, part_name, part, pose, noise, th, cfg):
     pts = model_points(part, cfg)
     pix, frac = collect_edge_pixels(cams, pts, pose, cfg)
     centroid = outline_centroid(part)
@@ -638,12 +656,16 @@ def inspect(cams, cad, noise, th, cfg):
     """CAD-guided inspection of all objects in the views.
     Returns (list of PoseResult, list of FeatureResult)."""
     rots = rotation_hypotheses(cfg)
-    dts = []
-    for c in cams:
-        edges = cv2.Canny(np.clip(c.gray, 0, 255).astype(np.uint8), 40, 100)
-        dts.append(cv2.distanceTransform(255 - edges, cv2.DIST_L2, 3))
+    with accel.op("canny_and_distance_transform"):
+        dts = []
+        for c in cams:
+            edges = cv2.Canny(np.clip(c.gray, 0, 255).astype(np.uint8), 40, 100)
+            dts.append(cv2.distanceTransform(255 - edges, cv2.DIST_L2, 3))
+        dts = np.stack(dts)
+    with accel.op("blob_detection_and_triangulation"):
+        objects = generate_objects(cams, cfg)
     poses, feats = [], []
-    for X0, nv in generate_objects(cams, cfg):
+    for X0, nv in objects:
         best = None
         for name in sorted(cad):                       # identify the part: best pose score
             p = estimate_pose(cams, dts, name, cad[name], X0, nv, rots, noise, cfg)
@@ -789,7 +811,7 @@ def fmt_result(r):
     return f"{val} +/- {unc} mm | {r.status} | {r.reason}"
 
 
-def main(path, out_json=None):
+def main(path, out_json=None, scenes=None):
     with open(path) as f:
         fx = json.load(f)
     folder = os.path.dirname(os.path.abspath(path))
@@ -799,9 +821,10 @@ def main(path, out_json=None):
     truth, limit = fx.get("reference_synthetic"), fx.get("accuracy_limit_mm", 0.05)
     failed = 0
     record = {"values": {}, "timing_s": {}}
-    for sname in fx["scene_order"]:
+    for sname in (scenes or fx["scene_order"]):
         scene = fx["scenes"][sname]
-        cams = load_cameras(scene, folder)
+        with accel.op("image_decode_and_grey"):
+            cams = load_cameras(scene, folder)
         t0 = time.perf_counter()
         poses, feats = inspect(cams, fx["cad"], noise, th, cfg)
         t_cad = time.perf_counter() - t0
@@ -864,5 +887,73 @@ def main(path, out_json=None):
     return failed
 
 
+def bench(path, scene_name, repeats):
+    """Timing mode: load one scene once, run the inspection 1 + repeats times.
+    Prints one JSON line. The first run includes compilation for the JAX backend."""
+    with open(path) as f:
+        fx = json.load(f)
+    folder = os.path.dirname(os.path.abspath(path))
+    th, cfg = Thresholds(), InspectConfig()
+    noise = Noise(calib_rel=fx["calibration_rel_uncertainty"], scale_rel=fx["calibration_rel_uncertainty"])
+    scene = fx["scenes"][scene_name or fx["scene_order"][0]]
+    t0 = time.perf_counter()
+    cams = load_cameras(scene, folder)
+    load_s = time.perf_counter() - t0
+    runs, feats = [], []
+    for i in range(1 + repeats):
+        if i == 1:
+            accel.reset_log()                       # the operation log covers the warmed-up runs only
+        t0 = time.perf_counter()
+        _, feats = inspect(cams, fx["cad"], noise, th, cfg)
+        runs.append(time.perf_counter() - t0)
+    truth = fx.get("reference_synthetic")
+    err = max(abs(f.as_built.value - truth[f.part][f.feature]) for f in feats) if truth else None
+    n = max(repeats, 1)
+    print(json.dumps({"backend": BACKEND.describe(), "load_s": load_s, "first_run_s": runs[0], "warm_runs_s": runs[1:],
+                      "max_abs_error_mm": err,
+                      "values": {f"{f.part}.{f.feature}": f.as_built.value for f in feats},
+                      "ops": {k: {"where": v["where"], "calls_per_run": v["calls"] / n, "seconds_per_run": v["seconds"] / n}
+                              for k, v in accel.LOG.items()}}))
+    return 0
+
+
+def print_ops_report(path=None):
+    """Which operation ran where. Returns True if an operation ran on an accelerator."""
+    print("operation | ran on | calls | seconds", file=sys.stderr)
+    for k, v in accel.LOG.items():
+        print(f"{k} | {v['where']} | {v['calls']} | {v['seconds']:.3f}", file=sys.stderr)
+    on_acc = sorted(k for k, v in accel.LOG.items() if v["where"].startswith("JAX on") and BACKEND.is_accelerator)
+    print("operations on an accelerator: " + (", ".join(on_acc) if on_acc else
+          "none (JAX found no accelerator, the tensor operations ran on the CPU)" if BACKEND.name == "jax" else
+          "none (NumPy backend)"), file=sys.stderr)
+    if path:
+        with open(path, "w") as f:
+            json.dump({"backend": BACKEND.describe(), "ops": accel.LOG, "on_accelerator": on_acc}, f, indent=1)
+    return bool(on_acc)
+
+
 if __name__ == "__main__":
-    sys.exit(1 if main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None) else 0)
+    ap = argparse.ArgumentParser(description="CAD-guided inspection (3PT-inspired) and the OpenCV baseline")
+    ap.add_argument("fixture")
+    ap.add_argument("out_json", nargs="?")
+    ap.add_argument("--accel", choices=["none", "jax"], default="none",
+                    help="where the two tensor operations run: NumPy on the CPU host, or JAX (CPU, GPU or TPU)")
+    ap.add_argument("--scene", help="run this scene only")
+    ap.add_argument("--bench", type=int, metavar="N", help="timing mode: 1 + N inspections of one scene, JSON output")
+    ap.add_argument("--ops-report", metavar="FILE", help="write which operation ran where")
+    ap.add_argument("--require-accelerator", action="store_true",
+                    help="exit code 3 if no operation ran on a GPU or TPU")
+    a = ap.parse_args()
+    try:
+        set_backend(a.accel)
+    except ImportError:
+        print("JAX is not installed: python3 -m pip install -r requirements-accel.txt", file=sys.stderr)
+        sys.exit(4)
+    if a.bench is not None:
+        sys.exit(bench(a.fixture, a.scene, a.bench))
+    code = 1 if main(a.fixture, a.out_json, [a.scene] if a.scene else None) else 0
+    if a.ops_report or a.accel != "none" or a.require_accelerator:
+        on_acc = print_ops_report(a.ops_report)
+        if a.require_accelerator and not on_acc:
+            code = 3
+    sys.exit(code)

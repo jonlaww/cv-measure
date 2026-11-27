@@ -1,34 +1,240 @@
 {
- "values": {
-  "flat.cad.plate_A.length": 100.2005769378602,
-  "flat.cad.plate_A.width": 60.002293111044054,
-  "flat.cad.plate_A.H1_diameter": 12.101471149168965,
-  "flat.cad.plate_A.H2_diameter": 7.997034506579606,
-  "flat.cad.plate_A.H1_to_edge0": 18.94705286355232,
-  "flat.cad.plate_A.H1_H2_distance": 47.58545683013418,
-  "flat.cad.bracket_B.H1_diameter": 5.985408813484421,
-  "flat.cad.bracket_B.leg_width": 25.002274597817895,
-  "flat.baseline.bracket_B.H1_diameter": 5.979327850509244,
-  "flat.baseline.plate_A.H1_H2_distance": 47.57228818172404,
-  "flat.baseline.plate_A.H1_diameter": 12.09492565458813,
-  "flat.baseline.plate_A.H1_to_edge0": 18.967677908268808,
-  "flat.baseline.plate_A.H2_diameter": 7.996281354042176,
-  "flat.baseline.plate_A.length": 100.22018390598129,
-  "flat.baseline.plate_A.width": 60.01341792362038,
-  "raised.cad.plate_A.length": 100.20119320317093,
-  "raised.cad.plate_A.width": 60.00184002558336,
-  "raised.cad.plate_A.H1_diameter": 12.114600596797738,
-  "raised.cad.plate_A.H2_diameter": 8.014462344119861,
-  "raised.cad.plate_A.H1_to_edge0": 18.933718094234504,
-  "raised.cad.plate_A.H1_H2_distance": 47.58504702773845,
-  "raised.cad.bracket_B.H1_diameter": 5.987564523376868,
-  "raised.cad.bracket_B.leg_width": 25.00387729471037,
-  "raised.baseline.bracket_B.H1_diameter": 5.997386826130089,
-  "raised.baseline.plate_A.H1_H2_distance": 47.92749838917452,
-  "raised.baseline.plate_A.H1_diameter": 12.205612413046024,
-  "raised.baseline.plate_A.H1_to_edge0": 19.114410093961823,
-  "raised.baseline.plate_A.H2_diameter": 8.063901532060823,
-  "raised.baseline.plate_A.length": 101.01481250286197,
-  "raised.baseline.plate_A.width": 60.63895584829929
+ "results": {
+  "flat.cad.plate_A.length": {
+   "value": 100.20057693786026,
+   "status": "ACCEPT"
+  },
+  "flat.cad.plate_A.width": {
+   "value": 60.00229311104388,
+   "status": "ACCEPT"
+  },
+  "flat.cad.plate_A.H1_diameter": {
+   "value": 12.101471149169056,
+   "status": "ACCEPT"
+  },
+  "flat.cad.plate_A.H2_diameter": {
+   "value": 7.9970345065792845,
+   "status": "ACCEPT"
+  },
+  "flat.cad.plate_A.H1_to_edge0": {
+   "value": 18.947052863552322,
+   "status": "ACCEPT"
+  },
+  "flat.cad.plate_A.H1_H2_distance": {
+   "value": 47.58545683013399,
+   "status": "ACCEPT"
+  },
+  "flat.cad.bracket_B.H1_diameter": {
+   "value": 5.985408813484576,
+   "status": "ACCEPT"
+  },
+  "flat.cad.bracket_B.leg_width": {
+   "value": 25.002274597817834,
+   "status": "ACCEPT"
+  },
+  "flat.baseline1.bracket_B.H1_diameter": {
+   "value": 5.979327850509244,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "flat.baseline1.plate_A.H1_H2_distance": {
+   "value": 47.57228818172404,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "flat.baseline1.plate_A.H1_diameter": {
+   "value": 12.09492565458813,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "flat.baseline1.plate_A.H1_to_edge0": {
+   "value": 18.967677908268808,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "flat.baseline1.plate_A.H2_diameter": {
+   "value": 7.996281354042176,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "flat.baseline1.plate_A.length": {
+   "value": 100.22018390598129,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "flat.baseline1.plate_A.width": {
+   "value": 60.01341792362038,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "flat.baseline2.bracket_B.H1_diameter": {
+   "value": 5.97775499912789,
+   "status": "ACCEPT"
+  },
+  "flat.baseline2.plate_A.H1_H2_distance": {
+   "value": 47.57228818172404,
+   "status": "ACCEPT"
+  },
+  "flat.baseline2.plate_A.H1_diameter": {
+   "value": 12.094151577960107,
+   "status": "ACCEPT"
+  },
+  "flat.baseline2.plate_A.H1_to_edge0": {
+   "value": 18.96806494658282,
+   "status": "ACCEPT"
+  },
+  "flat.baseline2.plate_A.H2_diameter": {
+   "value": 7.99510832333856,
+   "status": "ACCEPT"
+  },
+  "flat.baseline2.plate_A.length": {
+   "value": 100.22018390598129,
+   "status": "ACCEPT"
+  },
+  "flat.baseline2.plate_A.width": {
+   "value": 60.01341792362038,
+   "status": "ACCEPT"
+  },
+  "FAIL_hide_H1.plate_A.length": {
+   "value": 100.20049527132349,
+   "status": "ACCEPT"
+  },
+  "FAIL_hide_H1.plate_A.width": {
+   "value": 60.002313253478476,
+   "status": "ACCEPT"
+  },
+  "FAIL_hide_H1.plate_A.H1_diameter": {
+   "value": null,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "FAIL_hide_H1.plate_A.H2_diameter": {
+   "value": 7.997036895916594,
+   "status": "ACCEPT"
+  },
+  "FAIL_hide_H1.plate_A.H1_to_edge0": {
+   "value": null,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "FAIL_hide_H1.plate_A.H1_H2_distance": {
+   "value": null,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "FAIL_hide_both_holes.plate_A.length": {
+   "value": null,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "FAIL_hide_both_holes.plate_A.width": {
+   "value": null,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "FAIL_hide_both_holes.plate_A.H1_diameter": {
+   "value": null,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "FAIL_hide_both_holes.plate_A.H2_diameter": {
+   "value": null,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "FAIL_hide_both_holes.plate_A.H1_to_edge0": {
+   "value": null,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "FAIL_hide_both_holes.plate_A.H1_H2_distance": {
+   "value": null,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "raised.cad.plate_A.length": {
+   "value": 100.20119320317103,
+   "status": "ACCEPT"
+  },
+  "raised.cad.plate_A.width": {
+   "value": 60.0018400255833,
+   "status": "ACCEPT"
+  },
+  "raised.cad.plate_A.H1_diameter": {
+   "value": 12.114600596797818,
+   "status": "ACCEPT"
+  },
+  "raised.cad.plate_A.H2_diameter": {
+   "value": 8.014462344119849,
+   "status": "ACCEPT"
+  },
+  "raised.cad.plate_A.H1_to_edge0": {
+   "value": 18.9337180942344,
+   "status": "ACCEPT"
+  },
+  "raised.cad.plate_A.H1_H2_distance": {
+   "value": 47.585047027738455,
+   "status": "ACCEPT"
+  },
+  "raised.cad.bracket_B.H1_diameter": {
+   "value": 5.987564523376489,
+   "status": "ACCEPT"
+  },
+  "raised.cad.bracket_B.leg_width": {
+   "value": 25.003877294710577,
+   "status": "ACCEPT"
+  },
+  "raised.baseline1.bracket_B.H1_diameter": {
+   "value": 5.997386826130089,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "raised.baseline1.plate_A.H1_H2_distance": {
+   "value": 47.92749838917452,
+   "status": "REPEAT_CAPTURE"
+  },
+  "raised.baseline1.plate_A.H1_diameter": {
+   "value": 12.205612413046024,
+   "status": "REPEAT_CAPTURE"
+  },
+  "raised.baseline1.plate_A.H1_to_edge0": {
+   "value": 19.114410093961823,
+   "status": "REPEAT_CAPTURE"
+  },
+  "raised.baseline1.plate_A.H2_diameter": {
+   "value": 8.063901532060823,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "raised.baseline1.plate_A.length": {
+   "value": 101.01481250286197,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "raised.baseline1.plate_A.width": {
+   "value": 60.63895584829929,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "raised.baseline2.bracket_B.H1_diameter": {
+   "value": 5.995819207846324,
+   "status": "ACCEPT"
+  },
+  "raised.baseline2.plate_A.H1_H2_distance": {
+   "value": 47.927498389174666,
+   "status": "REPEAT_CAPTURE"
+  },
+  "raised.baseline2.plate_A.H1_diameter": {
+   "value": 12.204845591594944,
+   "status": "REPEAT_CAPTURE"
+  },
+  "raised.baseline2.plate_A.H1_to_edge0": {
+   "value": 19.114793504687135,
+   "status": "REPEAT_CAPTURE"
+  },
+  "raised.baseline2.plate_A.H2_diameter": {
+   "value": 8.062738729144439,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "raised.baseline2.plate_A.length": {
+   "value": 101.01481250286196,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "raised.baseline2.plate_A.width": {
+   "value": 60.63895584829929,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "edge_case.hole_to_edge_ends_not_known": {
+   "value": 2.0,
+   "status": "COLLECT_DIFFERENT_DATA"
+  },
+  "edge_case.hole_to_edge_corners_known": {
+   "value": 4.830951894845301,
+   "status": "ACCEPT"
+  },
+  "edge_case.hole_to_edge_foot_on_edge": {
+   "value": 2.0,
+   "status": "ACCEPT"
+  }
  }
 }

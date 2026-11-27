@@ -130,3 +130,21 @@ T6.refit_normal_dot_moved_normal = -1.000
 T6.FAIL_orientation_lost = 0.005 +/- 0.0100 mm | COLLECT_DIFFERENT_DATA | the plane normal points into the material; orient the normal toward the sensor with orient_normal
 T6.max_depth_after_orient_normal = 1.605 +/- 0.0100 mm | ACCEPT | ok
 T6.summary | 0 of the expected-value checks failed
+T7.stereo_point_in_front = 800.000 | ACCEPT | expected 800.000, ACCEPT | MATCH | ok
+T7.stereo_point_behind_cameras = -1000.000 | REPEAT_CAPTURE | expected -1000.000, REPEAT_CAPTURE | MATCH | the point is behind a camera (depth -1000.0 and -1000.0); wrong match: the disparity has the wrong sign
+T7.accuracy_check_finite = 0.010 | ACCEPT | expected 0.010, ACCEPT | MATCH | ok
+T7.accuracy_check_missing_value = n/a | COLLECT_DIFFERENT_DATA | expected n/a, COLLECT_DIFFERENT_DATA | MATCH | the measured value or the reference is not a finite number
+T7.plane_fit_grid = 0.000 | ACCEPT | expected 0.000, ACCEPT | MATCH | ok
+T7.plane_fit_one_position = n/a | COLLECT_DIFFERENT_DATA | expected n/a, COLLECT_DIFFERENT_DATA | MATCH | plane fit: all points are at one position
+T7.line_fit_one_position = n/a | COLLECT_DIFFERENT_DATA | expected n/a, COLLECT_DIFFERENT_DATA | MATCH | line fit: the points are not finite or are all at one position
+T7.circle_fit_round = 3.000 | ACCEPT | expected 3.000, ACCEPT | MATCH | ok
+T7.circle_fit_collinear = n/a | COLLECT_DIFFERENT_DATA | expected n/a, COLLECT_DIFFERENT_DATA | MATCH | circle fit: the points are not finite, at one position, or on one straight line
+T7.region_hole_inside = 96.000 | ACCEPT | expected 96.000, ACCEPT | MATCH | ok
+T7.region_hole_outside = n/a | REPEAT_CAPTURE | expected n/a, REPEAT_CAPTURE | MATCH | hole 0 is not inside the outer outline; check the segmentation
+T7.region_holes_overlap = n/a | REPEAT_CAPTURE | expected n/a, REPEAT_CAPTURE | MATCH | holes 0 and 1 overlap; check the segmentation
+T7.volume_one_shell = 0.167 | ACCEPT | expected 0.167, ACCEPT | MATCH | ok
+T7.volume_two_shells_opposite_winding = n/a | COLLECT_DIFFERENT_DATA | expected n/a, COLLECT_DIFFERENT_DATA | MATCH | mesh has 2 separate closed shells; measure one shell, or use mesh_shell_volumes and decide which shells are solids and which are cavities
+T7.volume_sum_of_shells = 0.333 | ACCEPT | expected 0.333, ACCEPT | MATCH | ok
+T7.clearance_known_segment_endpoint = 4.831 | ACCEPT | expected 4.831, ACCEPT | MATCH | ok; the nearest point is an end of the edge (a corner)
+T7.clearance_edge_points_foot_beyond_edge = 2.000 | COLLECT_DIFFERENT_DATA | expected 2.000, COLLECT_DIFFERENT_DATA | MATCH | perpendicular foot is 5.000 beyond the measured edge; the nearest point can be a corner
+T7.summary | 0 of 17 review cases failed

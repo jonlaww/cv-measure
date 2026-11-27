@@ -26,7 +26,8 @@ diff results/python.txt tests/expected_output.txt
   echo "c++: $(g++ --version | head -1), opencv $(pkg-config --modversion opencv4 2>/dev/null || echo 'version from system headers')"
   echo "lines: $(wc -l < results/python.txt)"
   echo "failure-case lines: $(grep -c FAIL results/python.txt)"
-  echo "expected-value checks: $(grep -c ' | MATCH$' results/python.txt) (mismatches: $(grep -c 'MISMATCH$' results/python.txt || true))"
+  echo "expected-value checks (T6): $(grep -c '^T6\..* | MATCH$' results/python.txt) (mismatches: $(grep -c '^T6\..* | MISMATCH$' results/python.txt || true))"
+  echo "review cases, value and status (T7): $(grep -c '^T7\..* | MATCH | ' results/python.txt) (mismatches: $(grep -c '^T7\..* | MISMATCH | ' results/python.txt || true))"
   echo "python == c++: yes"
   echo "output == tests/expected_output.txt: yes"
 } | tee results/numerical_summary.txt

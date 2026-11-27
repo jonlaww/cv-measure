@@ -36,7 +36,7 @@ import accel
 
 from cv_measure import (ACCEPT, DIFFERENT, NAN, REPEAT, Noise, Result, Thresholds,
                         check_uncertainty, conformance, fit_circle_2d, fit_line_2d,
-                        plane_homography, pixels_to_plane)
+                        intersect_lines_2d, plane_homography, pixels_to_plane, point_segment_distance)
 
 
 BACKEND = accel.NumpyBackend()      # the two tensor operations run here; see accel.py
@@ -496,8 +496,41 @@ def measure_value(kind, groups, th, curv=0.0):
         side = 1.0 if w @ nrm >= 0 else -1.0
         g = np.array([side * nrm[0], side * nrm[1], -1.0])
         bad = c if c.status != ACCEPT else l
-        return (abs(w @ nrm) - c.radius, math.sqrt(float(g @ c.cov @ g) + 1.0 / l.n),
-                max(c.rms, l.rms), bad.status, bad.reason)
+        value, ufit = abs(w @ nrm) - c.radius, math.sqrt(float(g @ c.cov @ g) + 1.0 / l.n)
+        status, reason = bad.status, bad.reason
+        if len(groups) == 4:
+            # The two neighbour edges are measured, so the physical ends of the edge are
+            # known: its corners. Use the nearest point of the finite edge (cv_measure:
+            # point_segment_distance; Lean: min_clearance_segment).
+            ends = []
+            for nb in groups[2:]:
+                a = fit_line_2d(nb, th)
+                if a.point is None or a.status != ACCEPT:
+                    return NAN, NAN, NAN, a.status, "neighbour edge: " + a.reason
+                ok, q = intersect_lines_2d(l.point, l.dir, a.point, a.dir)
+                if not ok:
+                    return NAN, NAN, NAN, DIFFERENT, "neighbour edge is parallel to the edge; no corner"
+                ends.append(q[:2])
+            dist, nearest, at_end = point_segment_distance(c.center, ends[0], ends[1])
+            value = dist - c.radius
+            if at_end:
+                e = (c.center - nearest[:2]) / dist
+                g = np.array([e[0], e[1], -1.0])
+                ufit = math.sqrt(float(g @ c.cov @ g) + 2.0 / l.n)
+                if status == ACCEPT:
+                    reason = "ok; the nearest point is a corner of the edge"
+        else:
+            # The ends of the edge are not known. The perpendicular formula is valid only
+            # if the foot is on the measured part of the edge (same check as hole_to_edge_clearance).
+            s0 = w @ l.dir
+            if status == ACCEPT and (s0 < l.s_min or s0 > l.s_max):
+                out = l.s_min - s0 if s0 < l.s_min else s0 - l.s_max
+                status = DIFFERENT
+                reason = (f"perpendicular foot is {out:.3f} beyond the measured edge; "
+                          "the nearest point can be a corner")
+        if status == ACCEPT and value <= 0:
+            status, reason = DIFFERENT, "hole touches or crosses the edge"
+        return value, ufit, max(c.rms, l.rms), status, reason
     if kind == "hole_distance":
         a, b = fit_circle_2d(groups[0], th), fit_circle_2d(groups[1], th)
         for f in (a, b):
@@ -563,15 +596,18 @@ def refine_plane(cams, pix, frac, pose, centroid, noise, th, cfg):
     return R, t, rms ** 2 * np.linalg.inv(JtJ + 1e-12 * np.eye(3)), rms
 
 
-def feature_groups(fdef):
+def feature_groups(fdef, n_edges=0):
+    """Names of the point groups of a feature, and the names of optional
+    extra groups (the two neighbour edges of a hole_to_edge feature)."""
     k = fdef["kind"]
     if k == "hole_diameter":
-        return ["hole:" + fdef["hole"]]
+        return ["hole:" + fdef["hole"]], []
     if k == "edge_distance":
-        return [f"edge{fdef['edges'][0]}", f"edge{fdef['edges'][1]}"]
+        return [f"edge{fdef['edges'][0]}", f"edge{fdef['edges'][1]}"], []
     if k == "hole_to_edge":
-        return ["hole:" + fdef["hole"], f"edge{fdef['edge']}"]
-    return ["hole:" + fdef["holes"][0], "hole:" + fdef["holes"][1]]
+        e = fdef["edge"]
+        return ["hole:" + fdef["hole"], f"edge{e}"], [f"edge{(e - 1) % n_edges}", f"edge{(e + 1) % n_edges}"]
+    return ["hole:" + fdef["holes"][0], "hole:" + fdef["holes"][1]], []
 
 
 def measure_part(cams, part_name, part, pose, noise, th, cfg):
@@ -593,7 +629,7 @@ def _measure_part(cams, part_name, part, pose, noise, th, cfg):
     curv = (cfg.edge_blur_px * mm_per_px) ** 2
     out = []
     for fdef in part["features"]:
-        names = feature_groups(fdef)
+        names, extra = feature_groups(fdef, len(part["outline"]))
         fr = FeatureResult(part_name, fdef["id"], fdef["kind"], fdef["nominal"], fdef["tol"],
                            as_built=Result(fdef["id"], NAN, "mm"))
         views = [v for v in range(len(cams)) if all(frac[n][v] >= cfg.min_visible for n in names)]
@@ -611,9 +647,15 @@ def _measure_part(cams, part_name, part, pose, noise, th, cfg):
             out.append(fr)
             continue
 
+        def group(n, R, t, use_views):
+            return np.array([backproject_to_part(cams[v], p, R, t) for v in use_views
+                             for p in pix.get(n, {}).get(v, [])]).reshape(-1, 2)
+
+        # the neighbour edges are used if both have enough points in the views of this feature
+        use_extra = bool(extra) and all(len(group(n, pose.R, pose.t, views)) >= th.min_fit_points for n in extra)
+
         def value_at(R, t, use_views):
-            groups = [np.array([backproject_to_part(cams[v], p, R, t) for v in use_views for p in pix[n][v]])
-                      for n in names]
+            groups = [group(n, R, t, use_views) for n in names + (extra if use_extra else [])]
             return measure_value(fdef["kind"], groups, th, curv)
 
         val, ufit, rms, status, reason = value_at(Rp, tp, views)
@@ -681,11 +723,26 @@ def inspect(cams, cad, noise, th, cfg):
 # ---------------------------------------------------------------------------
 
 
-def baseline_inspect(gray, fiducials_mm, cad, noise, th, cfg, subpixel=True):
+NO_PLANE_EVIDENCE = ("one view cannot show that the feature is in the fiducial plane; "
+                     "use baseline_two_view, or give a bound of the plane offset")
+
+
+def baseline_inspect(gray, fiducials_mm, cad, noise, th, cfg, subpixel=True, fid_px_hint=None, plane_evidence=None):
     """The plain OpenCV method on ONE view: threshold, contours, homography
     from four fiducials on the part plane, then the same fits.
     It has no CAD pose: it names a part by its number of holes, a hole by its
     size, and an edge pair by the sides of the minimum-area rectangle.
+
+    A homography is valid only for points IN the fiducial plane, and one view
+    cannot test that. So no result is accepted without evidence:
+      plane_evidence = None            every result is COLLECT_DIFFERENT_DATA
+      plane_evidence = (bound, standoff)   the feature is within `bound` mm of the
+                                       fiducial plane (from a fixture or a second
+                                       measurement) at camera distance `standoff` mm;
+                                       the scale error bound / standoff goes into u
+    fid_px_hint: approximate pixel positions of the fiducials, in the order of
+    fiducials_mm (from a calibrated camera). Without it the fiducials are
+    ordered by angle, which needs an upright view.
     Returns {part: {feature: Result}}."""
     g8 = np.clip(gray, 0, 255).astype(np.uint8)
     _, mask = cv2.threshold(g8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
@@ -726,10 +783,16 @@ def baseline_inspect(gray, fiducials_mm, cad, noise, th, cfg, subpixel=True):
     if len(fid) != 4:
         return out
     fid = np.array(fid)
-    ctr = fid.mean(axis=0)
-    fid = fid[np.argsort(np.arctan2(fid[:, 1] - ctr[1], fid[:, 0] - ctr[0]))]
     fm = np.array(fiducials_mm, np.float64)
-    fm = fm[np.argsort(np.arctan2(-(fm[:, 1] - fm[:, 1].mean()), fm[:, 0] - fm[:, 0].mean()))]
+    if fid_px_hint is not None:
+        order = [int(np.argmin(np.linalg.norm(fid - np.asarray(h), axis=1))) for h in fid_px_hint]
+        if len(set(order)) != 4:
+            return out
+        fid = fid[order]
+    else:
+        ctr = fid.mean(axis=0)
+        fid = fid[np.argsort(np.arctan2(fid[:, 1] - ctr[1], fid[:, 0] - ctr[0]))]
+        fm = fm[np.argsort(np.arctan2(-(fm[:, 1] - fm[:, 1].mean()), fm[:, 0] - fm[:, 0].mean()))]
     Hm = plane_homography(fid, fm)
     mm_per_px = float(np.linalg.norm(fm[1] - fm[0]) / np.linalg.norm(fid[1] - fid[0]))
     sigma_pt = noise.edge_px * mm_per_px
@@ -757,8 +820,11 @@ def baseline_inspect(gray, fiducials_mm, cad, noise, th, cfg, subpixel=True):
             val, ufit, rms, status, reason = measure_value(kind, groups, th, curv)
             r = Result(fid_, val, "mm", NAN, status, reason)
             if math.isfinite(val):
-                r.u = math.sqrt((max(sigma_pt, rms) * ufit) ** 2 + (val * noise.scale_rel) ** 2)
-                check_uncertainty(r, th)
+                u_plane = val * plane_evidence[0] / (plane_evidence[1] * math.sqrt(3)) if plane_evidence else 0.0
+                r.u = math.sqrt((max(sigma_pt, rms) * ufit) ** 2 + (val * noise.scale_rel) ** 2 + u_plane ** 2)
+            check_uncertainty(r, th)
+            if r.status == ACCEPT and plane_evidence is None:
+                r.status, r.reason = DIFFERENT, NO_PLANE_EVIDENCE
             res[fid_] = r
 
         if name == "plate_A" and len(circles) == 2:
@@ -773,6 +839,56 @@ def baseline_inspect(gray, fiducials_mm, cad, noise, th, cfg, subpixel=True):
         elif len(circles) == 1:
             put("H1_diameter", "hole_diameter", [circles[0]])
         out[name] = res
+    return out
+
+def baseline_two_view(cam_a, cam_b, fiducials_mm, cad, noise, th, cfg):
+    """The baseline with evidence of the plane from a second calibrated view.
+    Each view has its own homography from the same fiducials. A feature in the
+    fiducial plane has the same size in both. A feature off the plane does
+    not (parallax). The value is from view a; it is accepted only if view b
+    agrees. Agreement is evidence, not proof: two views with the same
+    obliquity can agree on a part that is off the plane."""
+    fid3 = np.array([(x, y, 0.0) for x, y in fiducials_mm])
+    seen = (1.0, float("inf"))                          # evidence comes from the comparison below
+    a = baseline_inspect(cam_a.gray, fiducials_mm, cad, noise, th, cfg, True, cam_a.project(fid3), seen)
+    b = baseline_inspect(cam_b.gray, fiducials_mm, cad, noise, th, cfg, True, cam_b.project(fid3), seen)
+    out = {}
+    for part in a:
+        out[part] = {}
+        for fid_, r in a[part].items():
+            other = b.get(part, {}).get(fid_)
+            if r.status == ACCEPT:
+                if other is None or not math.isfinite(other.value):
+                    r.status, r.reason = DIFFERENT, "the feature was not measured in the second view; " + NO_PLANE_EVIDENCE
+                else:
+                    diff = abs(r.value - other.value)
+                    limit = max(cfg.max_view_spread, cfg.view_spread_sigmas * math.hypot(r.u, other.u))
+                    if diff > limit:
+                        r.status = DIFFERENT
+                        r.reason = (f"two views differ by {diff:.3f} mm, limit {limit:.3f}: "
+                                    "the feature is not in the fiducial plane")
+                    else:
+                        r.reason = f"ok; a second view agrees within {diff:.3f} mm"
+            out[part][fid_] = r
+        # A part is rigid: if one of its features shows that it is off the plane, no
+        # feature of that part is accepted. A small feature alone cannot show it: a
+        # 0.6 % scale error is 0.6 mm on 100 mm, but only 0.05 mm on 8 mm.
+        off = [(k, r.reason) for k, r in sorted(out[part].items()) if "not in the fiducial plane" in r.reason]
+        if off:
+            for k, r in out[part].items():
+                if r.status == ACCEPT:
+                    r.status = DIFFERENT
+                    r.reason = f"the part is not in the fiducial plane (feature {off[0][0]}: {off[0][1].split(':')[0]})"
+    return out
+
+
+def edge_case_suite(fx, th):
+    """Unit cases for the CAD measurement functions, from the fixture file.
+    Returns {name: Result}."""
+    out = {}
+    for c in fx.get("edge_cases", []):
+        val, _, _, status, reason = measure_value(c["kind"], [np.asarray(g, np.float64) for g in c["groups"]], th)
+        out[c["name"]] = Result(c["name"], val, "mm", NAN, status, reason)
     return out
 
 # ---------------------------------------------------------------------------
@@ -820,7 +936,11 @@ def main(path, out_json=None, scenes=None):
     # real captures have no synthetic reference and no true pose: those columns are then "n/a"
     truth, limit = fx.get("reference_synthetic"), fx.get("accuracy_limit_mm", 0.05)
     failed = 0
-    record = {"values": {}, "timing_s": {}}
+    record = {"results": {}, "timing_s": {}}
+
+    def keep(key, r):
+        record["results"][key] = {"value": r.value if math.isfinite(r.value) else None, "status": r.status}
+
     for sname in (scenes or fx["scene_order"]):
         scene = fx["scenes"][sname]
         with accel.op("image_decode_and_grey"):
@@ -839,33 +959,36 @@ def main(path, out_json=None, scenes=None):
                   f"runner-up {p.runner_up_score:.2f} at {p.runner_up_angle_deg:.0f} deg | "
                   f"view agreement {p.plane_rms_mm:.3f} mm | {p.status} | {p.reason}")
         for fr in feats:
-            record["values"][f"{sname}.cad.{fr.part}.{fr.feature}"] = fr.as_built.value
+            keep(f"{sname}.cad.{fr.part}.{fr.feature}", fr.as_built)
             print(f"{sname}.cad.{fr.part}.{fr.feature} = {fmt_result(fr.as_built)}")
             tail = "reference n/a"
             if truth:
                 ref = truth[fr.part][fr.feature]
                 err = fr.as_built.value - ref
-                ok = fr.as_built.status == ACCEPT and abs(err) <= limit
+                ok = fr.as_built.status == ACCEPT and math.isfinite(err) and abs(err) <= limit
                 failed += 0 if ok else 1
                 tail = f"reference {ref:.3f} | error {err:+.3f} | {'WITHIN' if ok else 'OUTSIDE'} {limit:.2f}"
             print(f"{sname}.cad.{fr.part}.{fr.feature}.report | nominal {fr.nominal:.3f} | deviation {fr.deviation:+.3f} | "
                   f"tol {fr.tol:.2f} | {fr.decision} | views {fr.views_used} | spread {fr.view_spread:.3f} | {tail}")
-        gray0 = cams[fx["baseline_view"]].gray
+        cam0 = cams[fx["baseline_view"]]
+        # baseline 1: one view, no evidence of the plane. baseline 2: a second view gives the evidence.
+        one = baseline_inspect(cam0.gray, fx["fiducials_mm"], fx["cad"], noise, th, cfg, True)
+        raw = baseline_inspect(cam0.gray, fx["fiducials_mm"], fx["cad"], noise, th, cfg, False)
         t0 = time.perf_counter()
-        base = baseline_inspect(gray0, fx["fiducials_mm"], fx["cad"], noise, th, cfg, True)
+        two = baseline_two_view(cam0, cams[fx["baseline_check_view"]], fx["fiducials_mm"], fx["cad"], noise, th, cfg)
         t_base = time.perf_counter() - t0
-        raw = baseline_inspect(gray0, fx["fiducials_mm"], fx["cad"], noise, th, cfg, False)
-        for part in sorted(base):
-            for fid_ in sorted(base[part]):
-                r = base[part][fid_]
-                record["values"][f"{sname}.baseline.{part}.{fid_}"] = r.value
-                print(f"{sname}.baseline.{part}.{fid_} = {fmt_result(r)}")
-                if truth:
-                    ref = truth[part][fid_]
-                    print(f"{sname}.baseline.{part}.{fid_}.report | reference {ref:.3f} | error {r.value - ref:+.3f} | "
-                          f"error without sub-pixel edges {raw[part][fid_].value - ref:+.3f}")
+        for tag, base in (("baseline1", one), ("baseline2", two)):
+            for part in sorted(base):
+                for fid_ in sorted(base[part]):
+                    r = base[part][fid_]
+                    keep(f"{sname}.{tag}.{part}.{fid_}", r)
+                    print(f"{sname}.{tag}.{part}.{fid_} = {fmt_result(r)}")
+                    if truth and tag == "baseline2":
+                        ref = truth[part][fid_]
+                        print(f"{sname}.{tag}.{part}.{fid_}.report | reference {ref:.3f} | error {r.value - ref:+.3f} | "
+                              f"error without sub-pixel edges {raw[part][fid_].value - ref:+.3f}")
         record["timing_s"][sname] = {"cad": t_cad, "baseline": t_base}
-        print(f"timing | {sname} | CAD-guided {t_cad:.2f} s ({len(cams)} views) | baseline {t_base:.3f} s (1 view) | "
+        print(f"timing | {sname} | CAD-guided {t_cad:.2f} s ({len(cams)} views) | baseline {t_base:.3f} s (2 views) | "
               "this machine, not the target hardware", file=sys.stderr)
         if sname == fx["scene_order"][0] and "occluders" in fx and "true_pose" in scene:   # failure cases, same captures
             for case in sorted(fx["occluders"]):
@@ -875,10 +998,33 @@ def main(path, out_json=None, scenes=None):
                         print(f"FAIL_{case}.pose | score {p.score:.2f} | runner-up {p.runner_up_score:.2f} at "
                               f"{p.runner_up_angle_deg:.0f} deg | {p.status} | {p.reason}")
                 for fr in feats2:
-                    if fr.part == "plate_A" and fr.feature in ("H1_diameter", "H2_diameter", "length"):
+                    if fr.part == "plate_A":
+                        keep(f"FAIL_{case}.{fr.part}.{fr.feature}", fr.as_built)
                         print(f"FAIL_{case}.{fr.feature} = {fmt_result(fr.as_built)}")
+    if not scenes:
+        for name, r in edge_case_suite(fx, th).items():
+            keep(f"edge_case.{name}", r)
+            print(f"edge_case.{name} = {fmt_result(r)}")
+        # the decision an operator relies on: each listed result must have the listed status,
+        # and a result that is not accepted must never be compared as a number
+        wrong = 0
+        for key, exp in sorted(fx.get("expected_status", {}).items()):
+            got = record["results"].get(key, {"status": "MISSING", "value": None})
+            ok = (got["status"] not in (ACCEPT, "MISSING")) if exp == "NOT_ACCEPT" else \
+                (got["status"] == exp and (exp != ACCEPT or got["value"] is not None))
+            wrong += 0 if ok else 1
+            print(f"status_check.{key} | expected {exp} | got {got['status']} | {'MATCH' if ok else 'MISMATCH'}")
+        for key, exp in sorted(fx.get("expected_value", {}).items()):
+            got = record["results"].get(key, {"value": None})["value"]
+            ok = got is not None and abs(got - exp) <= fx["expected_tolerance_mm"]
+            wrong += 0 if ok else 1
+            print(f"value_check.{key} | expected {exp:.3f} | got {'n/a' if got is None else '%.3f' % got} | "
+                  f"{'MATCH' if ok else 'MISMATCH'}")
+        print(f"summary | {wrong} status or value checks failed")
+        failed += wrong
     if truth:
-        print(f"summary | {failed} CAD-guided features outside {limit:.2f} mm of the synthetic reference or not accepted")
+        print(f"summary | {failed} failures in total (CAD-guided features outside {limit:.2f} mm of the synthetic "
+              "reference or not accepted, plus status and value checks)")
     else:
         print("summary | no reference values in the fixture file; accuracy is not evaluated")
     if out_json:
@@ -911,7 +1057,7 @@ def bench(path, scene_name, repeats):
     n = max(repeats, 1)
     print(json.dumps({"backend": BACKEND.describe(), "load_s": load_s, "first_run_s": runs[0], "warm_runs_s": runs[1:],
                       "max_abs_error_mm": err,
-                      "values": {f"{f.part}.{f.feature}": f.as_built.value for f in feats},
+                      "values": {f"{f.part}.{f.feature}": f.as_built.value for f in feats if math.isfinite(f.as_built.value)},
                       "ops": {k: {"where": v["where"], "calls_per_run": v["calls"] / n, "seconds_per_run": v["seconds"] / n}
                               for k, v in accel.LOG.items()}}))
     return 0

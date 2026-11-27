@@ -116,7 +116,7 @@ bool edge_search(const cv::Mat1f& gray, Pt2 p, Pt2 n, double half_range, double 
 // ---------------------------------------------------------------------------
 
 struct Hole { std::string id; Pt2 center; double diameter; };
-struct Feature { std::string id, kind, a, b; double nominal, tol; };   // a, b: group names
+struct Feature { std::string id, kind, a, b, c, d; double nominal, tol; };   // a, b: group names; c, d: neighbour edges
 struct Part {
     std::string name;
     std::vector<Pt2> outline;
@@ -528,6 +528,7 @@ Measured measure_value(const std::string& kind, const std::vector<std::vector<Pt
                        const Thresholds& th, double curv = 0.0) {
     Measured m;
     auto fail = [&](const std::string& s, const std::string& r) { m.status = s; m.reason = r; return m; };
+    auto none = [](const std::string& s, const std::string& r) { Measured x; x.status = s; x.reason = r; return x; };
     if (kind == "hole_diameter") {
         CircleFit f = fit_circle_blur(groups[0], th, curv);
         if (!f.valid) return fail(f.status, f.reason);
@@ -550,6 +551,36 @@ Measured measure_value(const std::string& kind, const std::vector<std::vector<Pt
         cv::Vec3d g(side * nrm.x, side * nrm.y, -1.0);
         m = {std::abs(w.dot(nrm)) - c.radius, std::sqrt(g.dot(c.cov * g) + 1.0 / l.n), std::max(c.rms, l.rms),
              c.status != ACCEPT ? c.status : l.status, c.status != ACCEPT ? c.reason : l.reason};
+        if (groups.size() == 4) {
+            // The two neighbour edges are measured, so the physical ends of the edge are known:
+            // its corners. Use the nearest point of the finite edge (cv_measure:
+            // point_segment_distance; Lean: min_clearance_segment).
+            V3 ends[2];
+            for (int k = 0; k < 2; ++k) {
+                LineFit a = fit_line_2d(groups[2 + k], th);
+                if (!a.valid || a.status != ACCEPT) return none(a.status, "neighbour edge: " + a.reason);
+                if (!intersect_lines_2d({l.point.x, l.point.y, 0}, {l.dir.x, l.dir.y, 0}, {a.point.x, a.point.y, 0},
+                                        {a.dir.x, a.dir.y, 0}, ends[k]))
+                    return none(DIFFERENT, "neighbour edge is parallel to the edge; no corner");
+            }
+            SegmentDistance sd = point_segment_distance({c.center.x, c.center.y, 0}, ends[0], ends[1]);
+            m.value = sd.distance - c.radius;
+            if (sd.at_endpoint) {
+                cv::Vec3d e((c.center.x - sd.nearest[0]) / sd.distance, (c.center.y - sd.nearest[1]) / sd.distance, -1.0);
+                m.ufit = std::sqrt(e.dot(c.cov * e) + 2.0 / l.n);
+                if (m.status == ACCEPT) m.reason = "ok; the nearest point is a corner of the edge";
+            }
+        } else {
+            // The ends of the edge are not known. The perpendicular formula is valid only if the
+            // foot is on the measured part of the edge (same check as hole_to_edge_clearance).
+            double s0 = w.dot(l.dir);
+            if (m.status == ACCEPT && (s0 < l.s_min || s0 > l.s_max)) {
+                m.status = DIFFERENT;
+                m.reason = fmt("perpendicular foot is %.3f beyond the measured edge; the nearest point can be a corner",
+                               s0 < l.s_min ? l.s_min - s0 : s0 - l.s_max);
+            }
+        }
+        if (m.status == ACCEPT && m.value <= 0) { m.status = DIFFERENT; m.reason = "hole touches or crosses the edge"; }
     } else {   // hole_distance
         CircleFit a = fit_circle_blur(groups[0], th, curv), b = fit_circle_blur(groups[1], th, curv);
         if (!a.valid) return fail(a.status, a.reason);
@@ -697,14 +728,27 @@ std::vector<FeatureResult> measure_part(const std::vector<Camera>& cams, const P
             out.push_back(fr);
             continue;
         }
+        auto group = [&](const std::string& n, const M33& R, const V3& t, const std::vector<int>& use_views) {
+            std::vector<Pt2> g;
+            auto it = pix.find(n);
+            if (it == pix.end()) return g;
+            for (int v : use_views) {
+                auto iv = it->second.find(v);
+                if (iv == it->second.end()) continue;
+                for (const Pt2& p : iv->second) g.push_back(backproject_to_part(cams[v], p, R, t));
+            }
+            return g;
+        };
+        // the neighbour edges are used if both have enough points in the views of this feature
+        std::vector<std::string> all_names = names;
+        if (!fdef.c.empty() && static_cast<int>(group(fdef.c, pose.R, pose.t, views).size()) >= th.min_fit_points &&
+            static_cast<int>(group(fdef.d, pose.R, pose.t, views).size()) >= th.min_fit_points) {
+            all_names.push_back(fdef.c);
+            all_names.push_back(fdef.d);
+        }
         auto value_at = [&](const M33& R, const V3& t, const std::vector<int>& use_views) {
             std::vector<std::vector<Pt2>> groups;
-            for (const auto& n : names) {
-                std::vector<Pt2> g;
-                for (int v : use_views)
-                    for (const Pt2& p : pix[n][v]) g.push_back(backproject_to_part(cams[v], p, R, t));
-                groups.push_back(g);
-            }
+            for (const auto& n : all_names) groups.push_back(group(n, R, t, use_views));
             return measure_value(fdef.kind, groups, th, curv);
         };
         Measured m = value_at(Rp, tp, views);
@@ -784,13 +828,31 @@ void inspect(const std::vector<Camera>& cams, const std::vector<Part>& cad, cons
 // OpenCV baseline: one view, fiducial homography, contours
 // ---------------------------------------------------------------------------
 
+static const std::string NO_PLANE_EVIDENCE =
+    "one view cannot show that the feature is in the fiducial plane; use baseline_two_view, or give a bound of "
+    "the plane offset";
+
+using BaselineResults = std::map<std::string, std::map<std::string, Result>>;
+
+// Evidence that a feature is in the fiducial plane: it is within `bound` mm of
+// the plane (from a fixture or a second measurement) at camera distance `standoff` mm.
+struct PlaneEvidence { bool given = false; double bound = 0, standoff = 1; };
+
 // The plain OpenCV method on ONE view: threshold, contours, homography from
 // four fiducials on the part plane, then the same fits. It has no CAD pose: it
 // names a part by its number of holes, a hole by its size, and an edge pair by
 // the sides of the minimum-area rectangle.
-std::map<std::string, std::map<std::string, Result>> baseline_inspect(
+//
+// A homography is valid only for points IN the fiducial plane, and one view
+// cannot test that. So no result is accepted without evidence: with
+// evidence.given == false, every result is COLLECT_DIFFERENT_DATA.
+// fid_px_hint: approximate pixel positions of the fiducials, in the order of
+// fiducials_mm (from a calibrated camera). If it is empty, the fiducials are
+// ordered by angle, which needs an upright view.
+BaselineResults baseline_inspect(
     const cv::Mat1f& gray, const std::vector<Pt2>& fiducials_mm, const std::vector<Part>& cad, const Noise& noise,
-    const Thresholds& th, const InspectConfig& cfg, bool subpixel) {
+    const Thresholds& th, const InspectConfig& cfg, bool subpixel, const std::vector<Pt2>& fid_px_hint = {},
+    const PlaneEvidence& evidence = {}) {
     cv::Mat mask;
     cv::threshold(to_u8(gray), mask, 0, 255, cv::THRESH_BINARY + cv::THRESH_OTSU);
     std::vector<std::vector<cv::Point>> contours;
@@ -833,8 +895,23 @@ std::map<std::string, std::map<std::string, Result>> baseline_inspect(
         });
         return v;
     };
-    fid = sort_by_angle(fid, 1.0);
-    std::vector<Pt2> fm = sort_by_angle(fiducials_mm, -1.0);
+    std::vector<Pt2> fm = fiducials_mm;
+    if (!fid_px_hint.empty()) {
+        std::vector<Pt2> ordered;
+        std::set<int> used;
+        for (const Pt2& h : fid_px_hint) {
+            int best = 0;
+            for (int k = 1; k < 4; ++k)
+                if (cv::norm(fid[k] - h) < cv::norm(fid[best] - h)) best = k;
+            used.insert(best);
+            ordered.push_back(fid[best]);
+        }
+        if (used.size() != 4) return out;
+        fid = ordered;
+    } else {
+        fid = sort_by_angle(fid, 1.0);
+        fm = sort_by_angle(fiducials_mm, -1.0);
+    }
     cv::Mat Hm = plane_homography(fid, fm);
     const double mm_per_px = cv::norm(fm[1] - fm[0]) / cv::norm(fid[1] - fid[0]);
     const double sigma_pt = noise.edge_px * mm_per_px, curv = subpixel ? std::pow(cfg.edge_blur_px * mm_per_px, 2) : 0.0;
@@ -870,9 +947,12 @@ std::map<std::string, std::map<std::string, Result>> baseline_inspect(
             Measured m = measure_value(kind, groups, th, curv);
             Result r{id, m.value, "mm", NaN, m.status, m.reason};
             if (std::isfinite(m.value)) {
-                r.u = std::sqrt(std::pow(std::max(sigma_pt, m.rms) * m.ufit, 2) + std::pow(m.value * noise.scale_rel, 2));
-                r = check_uncertainty(r, th);
+                double u_plane = evidence.given ? m.value * evidence.bound / (evidence.standoff * std::sqrt(3.0)) : 0.0;
+                r.u = std::sqrt(std::pow(std::max(sigma_pt, m.rms) * m.ufit, 2) + std::pow(m.value * noise.scale_rel, 2) +
+                                u_plane * u_plane);
             }
+            r = check_uncertainty(r, th);
+            if (r.status == ACCEPT && !evidence.given) { r.status = DIFFERENT; r.reason = NO_PLANE_EVIDENCE; }
             res[id] = r;
         };
         if (part->name == "plate_A" && circles.size() == 2) {
@@ -890,6 +970,61 @@ std::map<std::string, std::map<std::string, Result>> baseline_inspect(
         out[part->name] = res;
     }
     return out;
+}
+
+// The baseline with evidence of the plane from a second calibrated view. Each
+// view has its own homography from the same fiducials. A feature in the
+// fiducial plane has the same size in both. A feature off the plane does not
+// (parallax). The value is from view a; it is accepted only if view b agrees.
+// Agreement is evidence, not proof: two views with the same obliquity can
+// agree on a part that is off the plane.
+BaselineResults baseline_two_view(const Camera& cam_a, const Camera& cam_b, const std::vector<Pt2>& fiducials_mm,
+                                  const std::vector<Part>& cad, const Noise& noise, const Thresholds& th,
+                                  const InspectConfig& cfg) {
+    std::vector<Pt2> ha, hb;
+    for (const Pt2& f : fiducials_mm) {
+        ha.push_back(cam_a.project({f.x, f.y, 0}));
+        hb.push_back(cam_b.project({f.x, f.y, 0}));
+    }
+    PlaneEvidence seen;                                 // evidence comes from the comparison below
+    seen.given = true;
+    seen.bound = 0;
+    BaselineResults a = baseline_inspect(cam_a.gray, fiducials_mm, cad, noise, th, cfg, true, ha, seen);
+    BaselineResults b = baseline_inspect(cam_b.gray, fiducials_mm, cad, noise, th, cfg, true, hb, seen);
+    for (auto& pa : a) {
+        std::string off_feature, off_reason;
+        for (auto& fa : pa.second) {
+            Result& r = fa.second;
+            if (r.status != ACCEPT) continue;
+            auto pb = b.find(pa.first);
+            bool have = pb != b.end() && pb->second.count(fa.first) && std::isfinite(pb->second[fa.first].value);
+            if (!have) {
+                r.status = DIFFERENT;
+                r.reason = "the feature was not measured in the second view; " + NO_PLANE_EVIDENCE;
+                continue;
+            }
+            const Result& other = pb->second[fa.first];
+            double diff = std::abs(r.value - other.value);
+            double limit = std::max(cfg.max_view_spread, cfg.view_spread_sigmas * std::hypot(r.u, other.u));
+            if (diff > limit) {
+                r.status = DIFFERENT;
+                std::string head = fmt("two views differ by %.3f mm, limit %.3f", diff, limit);
+                r.reason = head + ": the feature is not in the fiducial plane";
+                if (off_feature.empty()) { off_feature = fa.first; off_reason = head; }
+            } else {
+                r.reason = fmt("ok; a second view agrees within %.3f mm", diff);
+            }
+        }
+        // A part is rigid: if one of its features shows that it is off the plane, no feature
+        // of that part is accepted. A small feature alone cannot show it.
+        if (!off_feature.empty())
+            for (auto& fa : pa.second)
+                if (fa.second.status == ACCEPT) {
+                    fa.second.status = DIFFERENT;
+                    fa.second.reason = "the part is not in the fiducial plane (feature " + off_feature + ": " + off_reason + ")";
+                }
+    }
+    return a;
 }
 
 // ---------------------------------------------------------------------------
@@ -933,8 +1068,11 @@ static std::vector<Part> read_cad(const cv::FileNode& cad) {
                 ft.b = "edge" + std::to_string(static_cast<int>(f["edges"][1]));
             }
             if (ft.kind == "hole_to_edge") {
+                const int e = static_cast<int>(f["edge"]), ne = static_cast<int>(p.outline.size());
                 ft.a = "hole:" + static_cast<std::string>(f["hole"]);
-                ft.b = "edge" + std::to_string(static_cast<int>(f["edge"]));
+                ft.b = "edge" + std::to_string(e);
+                ft.c = "edge" + std::to_string((e - 1 + ne) % ne);
+                ft.d = "edge" + std::to_string((e + 1) % ne);
             }
             if (ft.kind == "hole_distance") {
                 ft.a = "hole:" + static_cast<std::string>(f["holes"][0]);
@@ -1018,7 +1156,10 @@ int main(int argc, char** argv) {
     const int base_view = static_cast<int>(fx["baseline_view"]);
     std::vector<Pt2> fiducials;
     for (const auto& f : fx["fiducials_mm"]) fiducials.emplace_back(static_cast<double>(f[0]), static_cast<double>(f[1]));
-    std::vector<std::pair<std::string, double>> values, timing;
+    struct Rec { std::string key; double value; std::string status; };
+    std::vector<Rec> results;
+    std::vector<std::pair<std::string, double>> timing;
+    auto keep = [&](const std::string& key, const Result& r) { results.push_back({key, r.value, r.status}); };
     int failed = 0;
     bool first = true;
     auto seconds = [](std::chrono::steady_clock::time_point t0) {
@@ -1043,7 +1184,8 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < feats.size(); ++i) {
             const FeatureResult& fr = feats[i];
             if (has_truth) err = std::max(err, std::abs(fr.as_built.value - static_cast<double>(truth[fr.part][fr.feature])));
-            vals += fmt("%s\"%s.%s\": %.9f", i ? ", " : "", fr.part.c_str(), fr.feature.c_str(), fr.as_built.value);
+            if (std::isfinite(fr.as_built.value))
+                vals += fmt("%s\"%s.%s\": %.9f", vals.empty() ? "" : ", ", fr.part.c_str(), fr.feature.c_str(), fr.as_built.value);
         }
         std::string warm;
         for (size_t i = 1; i < runs.size(); ++i) warm += fmt("%s%.6f", i > 1 ? ", " : "", runs[i]);
@@ -1075,12 +1217,12 @@ int main(int argc, char** argv) {
                         p.runner_up_angle_deg, p.plane_rms_mm, p.status.c_str(), p.reason.c_str());
         }
         for (const FeatureResult& fr : feats) {
-            values.push_back({sname + ".cad." + fr.part + "." + fr.feature, fr.as_built.value});
+            keep(sname + ".cad." + fr.part + "." + fr.feature, fr.as_built);
             std::printf("%s.cad.%s.%s = %s\n", sname.c_str(), fr.part.c_str(), fr.feature.c_str(), fmt_result(fr.as_built).c_str());
             std::string tail = "reference n/a";
             if (has_truth) {
                 double ref = static_cast<double>(truth[fr.part][fr.feature]), err = fr.as_built.value - ref;
-                bool ok = fr.as_built.status == ACCEPT && std::abs(err) <= limit;
+                bool ok = fr.as_built.status == ACCEPT && std::isfinite(err) && std::abs(err) <= limit;
                 failed += ok ? 0 : 1;
                 tail = fmt("reference %.3f | error %+.3f | %s %.2f", ref, err, ok ? "WITHIN" : "OUTSIDE", limit);
             }
@@ -1088,23 +1230,30 @@ int main(int argc, char** argv) {
                         sname.c_str(), fr.part.c_str(), fr.feature.c_str(), fr.nominal, fr.deviation, fr.tol,
                         fr.decision.c_str(), fr.views_used, fr.view_spread, tail.c_str());
         }
+        // baseline 1: one view, no evidence of the plane. baseline 2: a second view gives the evidence.
+        const Camera& cam0 = cams[base_view];
+        BaselineResults one = baseline_inspect(cam0.gray, fiducials, cad, noise, th, cfg, true);
+        BaselineResults raw = baseline_inspect(cam0.gray, fiducials, cad, noise, th, cfg, false);
         t0 = std::chrono::steady_clock::now();
-        auto base = baseline_inspect(cams[base_view].gray, fiducials, cad, noise, th, cfg, true);
+        BaselineResults two = baseline_two_view(cam0, cams[static_cast<int>(fx["baseline_check_view"])], fiducials, cad, noise, th, cfg);
         double t_base = seconds(t0);
-        auto raw = baseline_inspect(cams[base_view].gray, fiducials, cad, noise, th, cfg, false);
-        for (const auto& pb : base)
-            for (const auto& fb : pb.second) {
-                values.push_back({sname + ".baseline." + pb.first + "." + fb.first, fb.second.value});
-                std::printf("%s.baseline.%s.%s = %s\n", sname.c_str(), pb.first.c_str(), fb.first.c_str(), fmt_result(fb.second).c_str());
-                if (!has_truth) continue;
-                double ref = static_cast<double>(truth[pb.first][fb.first]);
-                std::printf("%s.baseline.%s.%s.report | reference %.3f | error %+.3f | error without sub-pixel edges %+.3f\n",
-                            sname.c_str(), pb.first.c_str(), fb.first.c_str(), ref, fb.second.value - ref,
-                            raw[pb.first][fb.first].value - ref);
-            }
+        for (int pass = 0; pass < 2; ++pass) {
+            const std::string tag = pass == 0 ? "baseline1" : "baseline2";
+            for (const auto& pb : pass == 0 ? one : two)
+                for (const auto& fb : pb.second) {
+                    keep(sname + "." + tag + "." + pb.first + "." + fb.first, fb.second);
+                    std::printf("%s.%s.%s.%s = %s\n", sname.c_str(), tag.c_str(), pb.first.c_str(), fb.first.c_str(),
+                                fmt_result(fb.second).c_str());
+                    if (!has_truth || pass == 0) continue;
+                    double ref = static_cast<double>(truth[pb.first][fb.first]);
+                    std::printf("%s.%s.%s.%s.report | reference %.3f | error %+.3f | error without sub-pixel edges %+.3f\n",
+                                sname.c_str(), tag.c_str(), pb.first.c_str(), fb.first.c_str(), ref, fb.second.value - ref,
+                                raw[pb.first][fb.first].value - ref);
+                }
+        }
         timing.push_back({sname + ".cad", t_cad});
         timing.push_back({sname + ".baseline", t_base});
-        std::fprintf(stderr, "timing | %s | CAD-guided %.2f s (%d views) | baseline %.3f s (1 view) | this machine, "
+        std::fprintf(stderr, "timing | %s | CAD-guided %.2f s (%d views) | baseline %.3f s (2 views) | this machine, "
                              "not the target hardware\n", sname.c_str(), t_cad, static_cast<int>(cams.size()), t_base);
         const bool run_cases = first && has_pose && !fx["occluders"].empty();
         first = false;
@@ -1121,20 +1270,75 @@ int main(int argc, char** argv) {
                         std::printf("FAIL_%s.pose | score %.2f | runner-up %.2f at %.0f deg | %s | %s\n", cs.c_str(),
                                     p.score, p.runner_up_score, p.runner_up_angle_deg, p.status.c_str(), p.reason.c_str());
                 for (const FeatureResult& fr : feats2)
-                    if (fr.part == "plate_A" && (fr.feature == "H1_diameter" || fr.feature == "H2_diameter" || fr.feature == "length"))
+                    if (fr.part == "plate_A") {
+                        keep("FAIL_" + cs + "." + fr.part + "." + fr.feature, fr.as_built);
                         std::printf("FAIL_%s.%s = %s\n", cs.c_str(), fr.feature.c_str(), fmt_result(fr.as_built).c_str());
+                    }
             }
         }
     }
+    if (only_scene.empty()) {
+        // unit cases for the CAD measurement functions, from the fixture file
+        for (const auto& c : fx["edge_cases"]) {
+            std::vector<std::vector<Pt2>> groups;
+            for (const auto& g : c["groups"]) {
+                std::vector<Pt2> pts;
+                for (const auto& q : g) pts.emplace_back(static_cast<double>(q[0]), static_cast<double>(q[1]));
+                groups.push_back(pts);
+            }
+            Measured m = measure_value(static_cast<std::string>(c["kind"]), groups, th);
+            const std::string name = static_cast<std::string>(c["name"]);
+            Result r{name, m.value, "mm", NaN, m.status, m.reason};
+            keep("edge_case." + name, r);
+            std::printf("edge_case.%s = %s\n", name.c_str(), fmt_result(r).c_str());
+        }
+        // the decision an operator relies on: each listed result must have the listed status,
+        // and a result that is not accepted must never be compared as a number
+        auto find = [&](const std::string& key) -> const Rec* {
+            for (const Rec& r : results)
+                if (r.key == key) return &r;
+            return nullptr;
+        };
+        int wrong = 0;
+        std::vector<std::string> keys;
+        for (const auto& e : fx["expected_status"]) keys.push_back(e.name());
+        std::sort(keys.begin(), keys.end());
+        for (const std::string& key : keys) {
+            const std::string exp = static_cast<std::string>(fx["expected_status"][key]);
+            const Rec* got = find(key);
+            const std::string st = got ? got->status : "MISSING";
+            bool ok = exp == "NOT_ACCEPT" ? (st != ACCEPT && st != "MISSING")
+                                          : (st == exp && (exp != ACCEPT || std::isfinite(got->value)));
+            wrong += ok ? 0 : 1;
+            std::printf("status_check.%s | expected %s | got %s | %s\n", key.c_str(), exp.c_str(), st.c_str(), ok ? "MATCH" : "MISMATCH");
+        }
+        keys.clear();
+        for (const auto& e : fx["expected_value"]) keys.push_back(e.name());
+        std::sort(keys.begin(), keys.end());
+        const double vtol = fx["expected_tolerance_mm"].empty() ? 0.001 : static_cast<double>(fx["expected_tolerance_mm"]);
+        for (const std::string& key : keys) {
+            const double exp = static_cast<double>(fx["expected_value"][key]);
+            const Rec* got = find(key);
+            bool ok = got && std::isfinite(got->value) && std::abs(got->value - exp) <= vtol;
+            wrong += ok ? 0 : 1;
+            std::printf("value_check.%s | expected %.3f | got %s | %s\n", key.c_str(), exp,
+                        got && std::isfinite(got->value) ? fmt("%.3f", got->value).c_str() : "n/a", ok ? "MATCH" : "MISMATCH");
+        }
+        std::printf("summary | %d status or value checks failed\n", wrong);
+        failed += wrong;
+    }
     if (has_truth)
-        std::printf("summary | %d CAD-guided features outside %.2f mm of the synthetic reference or not accepted\n", failed, limit);
+        std::printf("summary | %d failures in total (CAD-guided features outside %.2f mm of the synthetic reference or "
+                    "not accepted, plus status and value checks)\n", failed, limit);
     else
         std::printf("summary | no reference values in the fixture file; accuracy is not evaluated\n");
     if (!out_json.empty()) {
         std::ofstream f(out_json);
-        f << "{\n \"values\": {\n";
-        for (size_t i = 0; i < values.size(); ++i)
-            f << fmt("  \"%s\": %.9f%s\n", values[i].first.c_str(), values[i].second, i + 1 < values.size() ? "," : "");
+        f << "{\n \"results\": {\n";
+        for (size_t i = 0; i < results.size(); ++i)
+            f << fmt("  \"%s\": {\"value\": %s, \"status\": \"%s\"}%s\n", results[i].key.c_str(),
+                     std::isfinite(results[i].value) ? fmt("%.9f", results[i].value).c_str() : "null",
+                     results[i].status.c_str(), i + 1 < results.size() ? "," : "");
         f << " },\n \"timing_s\": {\n";
         for (size_t i = 0; i < timing.size(); ++i)
             f << fmt("  \"%s\": %.4f%s\n", timing[i].first.c_str(), timing[i].second, i + 1 < timing.size() ? "," : "");

@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 NAN = float("nan")
+DEGENERATE = 1e-12      # relative size below which a point set has no extent
 ACCEPT = "ACCEPT"
 REPEAT = "REPEAT_CAPTURE"              # same setup, new image: noise, blur, bad match
 DIFFERENT = "COLLECT_DIFFERENT_DATA"   # this data cannot support the measurement
@@ -67,7 +68,10 @@ class Result:
 
 
 def check_uncertainty(r, th):
-    """Flag an accepted result whose expanded uncertainty is too large."""
+    """Last gate of each measurement. An accepted result must be a finite
+    number, and its expanded uncertainty must not be too large."""
+    if r.status == ACCEPT and not math.isfinite(r.value):
+        r.status, r.reason = DIFFERENT, "the result is not a finite number"
     if r.status == ACCEPT and math.isfinite(r.u) and r.value != 0:
         rel = th.coverage_k * r.u / abs(r.value)
         if rel > th.max_rel_uncertainty:
@@ -107,7 +111,9 @@ def accuracy_check(measured, reference, u_reference, th):
     err = measured.value - reference
     u = math.hypot(measured.u if math.isfinite(measured.u) else 0.0, u_reference)
     r = Result("accuracy:" + measured.name, err, measured.units, u)
-    if measured.status != ACCEPT:
+    if not (math.isfinite(measured.value) and math.isfinite(reference) and math.isfinite(u_reference)):
+        r.status, r.reason = DIFFERENT, "the measured value or the reference is not a finite number"
+    elif measured.status != ACCEPT:
         r.status, r.reason = measured.status, "measurement was not accepted: " + measured.reason
     elif abs(err) > th.max_accuracy_error:
         r.status = DIFFERENT
@@ -131,6 +137,8 @@ def conformance(value, bound, lower_limit):
     PASS: the true value is at least the limit   (Lean: conformance_pass).
     FAIL: the true value is below the limit      (Lean: conformance_fail).
     UNDECIDED: the measurement cannot decide; decrease the bound."""
+    if not (math.isfinite(value) and math.isfinite(bound) and math.isfinite(lower_limit)):
+        return "UNDECIDED"
     if value - bound >= lower_limit:
         return "PASS"
     if value + bound < lower_limit:
@@ -309,6 +317,9 @@ def fit_line_2d(pts, th):
     c = P.mean(axis=0)
     Q = P - c
     sxx, syy, sxy = (Q[:, 0] ** 2).sum(), (Q[:, 1] ** 2).sum(), (Q[:, 0] * Q[:, 1]).sum()
+    if not np.isfinite(P).all() or sxx + syy <= DEGENERATE * max(1.0, float((c ** 2).sum())):
+        f.status, f.reason = DIFFERENT, "line fit: the points are not finite or are all at one position"
+        return f
     ang = 0.5 * math.atan2(2 * sxy, sxx - syy)
     d = np.array([math.cos(ang), math.sin(ang)])
     if d[0] < 0:
@@ -348,8 +359,16 @@ def fit_circle_2d(pts, th):
     Q = P - m
     A = np.column_stack([2 * Q[:, 0], 2 * Q[:, 1], np.ones(f.n)])
     b = (Q ** 2).sum(axis=1).reshape(-1, 1)
+    # the points must spread in two directions: one point or one straight line has no circle
+    sv = cv2.SVDecomp(Q)[0].ravel() if np.isfinite(P).all() else np.zeros(2)
+    if sv[0] <= 0 or sv[1] <= 1e-6 * sv[0]:
+        f.status, f.reason = DIFFERENT, "circle fit: the points are not finite, at one position, or on one straight line"
+        return f
     _, sol = cv2.solve(A, b, flags=cv2.DECOMP_SVD)
     a0, b0, c0 = sol.ravel()
+    if not (np.isfinite(sol).all() and c0 + a0 * a0 + b0 * b0 > 0):
+        f.status, f.reason = DIFFERENT, "circle fit: no finite circle through the points"
+        return f
     f.center = m + np.array([a0, b0])
     f.radius = math.sqrt(c0 + a0 * a0 + b0 * b0)
     dx, dy = P[:, 0] - f.center[0], P[:, 1] - f.center[1]
@@ -359,7 +378,7 @@ def fit_circle_2d(pts, th):
     gaps = np.diff(np.concatenate([ang, [ang[0] + 360.0]]))
     f.arc_deg = 360.0 - float(gaps.max())
     J = np.column_stack([dx / rho, dy / rho, np.ones(f.n)])
-    f.cov = np.linalg.inv(J.T @ J)
+    f.cov = cv2.invert(J.T @ J, flags=cv2.DECOMP_SVD)[1]
     if f.arc_deg < th.min_arc_deg:
         f.status = DIFFERENT
         f.reason = (f"circle fit sees a {f.arc_deg:.1f} deg arc, "
@@ -390,8 +409,14 @@ def fit_plane_3d(pts, th):
         f.reason = f"plane fit has {f.n} points, needs {th.min_fit_points}"
         return f
     c = P.mean(axis=0)
+    if not np.isfinite(P).all():
+        f.status, f.reason = DIFFERENT, "plane fit: a point is not finite"
+        return f
     w, _, vt = cv2.SVDecomp(P - c)
     w = w.ravel()
+    if w[0] <= DEGENERATE * max(1.0, float(np.linalg.norm(c))):      # rank 0: before any division
+        f.status, f.reason = DIFFERENT, "plane fit: all points are at one position"
+        return f
     n = vt[2] if vt[2, 2] >= 0 else -vt[2]
     f.centroid, f.normal = c, n
     f.rms = math.sqrt((((P - c) @ n) ** 2).sum() / (f.n - 3))
@@ -532,6 +557,36 @@ def polygon_is_simple(poly):
     return True
 
 
+def _edges_cross(a, b):
+    """True if an edge of polygon a crosses an edge of polygon b."""
+    for i in range(len(a)):
+        p, q = a[i], a[(i + 1) % len(a)]
+        for j in range(len(b)):
+            c, d = b[j], b[(j + 1) % len(b)]
+            if (_cross2(p, q, c) * _cross2(p, q, d) < 0 and _cross2(c, d, p) * _cross2(c, d, q) < 0):
+                return True
+    return False
+
+
+def point_in_polygon(pt, poly):
+    """True if pt is inside the polygon or on its boundary (cv2.pointPolygonTest)."""
+    c = np.asarray(poly, np.float32).reshape(-1, 1, 2)
+    return cv2.pointPolygonTest(c, (float(pt[0]), float(pt[1])), False) >= 0
+
+
+def holes_valid(outer, holes):
+    """Each hole must be inside the outer outline, and two holes must not
+    overlap. Returns (ok, reason)."""
+    for k, h in enumerate(holes):
+        if _edges_cross(h, outer) or not all(point_in_polygon(q, outer) for q in h):
+            return False, f"hole {k} is not inside the outer outline; check the segmentation"
+        for m in range(k):
+            g = holes[m]
+            if _edges_cross(h, g) or point_in_polygon(h[0], g) or point_in_polygon(g[0], h):
+                return False, f"holes {m} and {k} overlap; check the segmentation"
+    return True, "ok"
+
+
 def _in_triangle(p, a, b, c):
     return _cross2(a, b, p) >= 0 and _cross2(b, c, p) >= 0 and _cross2(c, a, p) >= 0
 
@@ -592,8 +647,14 @@ def region_metrics(outer, holes, sigma_edge, scale_rel, th):
     status, reason = ACCEPT, "ok"
     if any(len(q) < 3 for q in loops):
         status, reason = DIFFERENT, "an outline has fewer than 3 points"
+    elif not all(np.isfinite(q).all() for q in loops):
+        status, reason = DIFFERENT, "an outline has a point that is not finite"
     elif not all(polygon_is_simple(q) for q in loops):
         status, reason = REPEAT, "an outline crosses itself; check the segmentation"
+    else:
+        ok, why = holes_valid(loops[0], loops[1:])
+        if not ok:
+            status, reason = REPEAT, why
     if status != ACCEPT:
         return RegionMetrics(*[Result(n, NAN, un, NAN, status, reason)
                                for n, un in zip(names, units)])
@@ -730,7 +791,15 @@ def stereo_point(P1, P2, x1_px, x2_px, noise, th):
     var += 2 * (X[2] * noise.calib_rel) ** 2
     sp.z = Result("depth_Z", float(X[2]), "mm", math.sqrt(var))
     worst = max(sp.reproj1_px, sp.reproj2_px)
-    if worst > th.max_reproj_px:
+    # depth of the point in each camera frame: third component of P [X, 1] (for P = K [R | t])
+    depths = [float(np.asarray(P, np.float64)[2] @ np.append(X, 1.0)) for P in (P1, P2)]
+    if not (np.isfinite(X).all() and math.isfinite(worst) and math.isfinite(sp.z.u)):
+        sp.z.status, sp.z.reason = REPEAT, "triangulation did not give a finite point; the rays are parallel or the match is wrong"
+    elif min(depths) <= 0:
+        sp.z.status = REPEAT
+        sp.z.reason = (f"the point is behind a camera (depth {depths[0]:.1f} and {depths[1]:.1f}); "
+                       "wrong match: the disparity has the wrong sign")
+    elif worst > th.max_reproj_px:
         sp.z.status = REPEAT
         sp.z.reason = (f"reprojection error {worst:.2f} px exceeds "
                        f"{th.max_reproj_px:.2f} px; wrong match or old calibration")
@@ -767,16 +836,57 @@ def mesh_boundary_edges(faces):
     return sum(1 for (a, b), c in count.items() if c != 1 or count.get((b, a), 0) != 1)
 
 
-def mesh_volume(vertices, faces):
-    """Enclosed volume: V = (1/6) |sum a . (b x c)|. Needs a CLOSED mesh."""
+def mesh_shells(faces):
+    """Groups the triangles into connected shells (triangles that share a
+    vertex are in one shell). Returns a list of lists of face indices."""
+    parent = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for f in faces:
+        parent[find(f[1])] = find(f[0])
+        parent[find(f[2])] = find(f[0])
+    shells = {}
+    for i, f in enumerate(faces):
+        shells.setdefault(find(f[0]), []).append(i)
+    return [shells[k] for k in sorted(shells, key=lambda r: shells[r][0])]
+
+
+def mesh_shell_volumes(vertices, faces):
+    """|volume| of each connected shell, alone. The caller decides if a shell
+    is a separate solid (add) or a cavity inside another shell (subtract)."""
     V, F = np.asarray(vertices, np.float64), np.asarray(faces, np.int64)
+    out = []
+    for idx in mesh_shells(F.tolist()):
+        a, b, c = V[F[idx, 0]], V[F[idx, 1]], V[F[idx, 2]]
+        out.append(abs(float(np.einsum('ij,ij->i', a, np.cross(b, c)).sum())) / 6.0)
+    return out
+
+
+def mesh_volume(vertices, faces):
+    """Enclosed volume of ONE closed shell: V = (1/6) |sum a . (b x c)|.
+    A mesh with two or more shells is refused: signed volumes of shells with
+    opposite winding cancel, and a shell can be a solid or a cavity."""
+    V, F = np.asarray(vertices, np.float64), np.asarray(faces, np.int64)
+    if len(F) == 0 or not np.isfinite(V).all():
+        return Result("volume", NAN, "mm3", NAN, DIFFERENT, "mesh is empty or has a vertex that is not finite")
     open_edges = mesh_boundary_edges(F.tolist())
     if open_edges:
         return Result("volume", NAN, "mm3", NAN, DIFFERENT,
                       f"mesh is open ({open_edges} boundary edges); scan the hidden "
                       "faces or use volume_above_plane with a base plane")
+    shells = len(mesh_shells(F.tolist()))
+    if shells > 1:
+        return Result("volume", NAN, "mm3", NAN, DIFFERENT,
+                      f"mesh has {shells} separate closed shells; measure one shell, or use "
+                      "mesh_shell_volumes and decide which shells are solids and which are cavities")
     a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
-    return Result("volume", abs(float(np.einsum('ij,ij->i', a, np.cross(b, c)).sum())) / 6.0, "mm3")
+    return check_uncertainty(Result("volume", abs(float(np.einsum('ij,ij->i', a, np.cross(b, c)).sum())) / 6.0, "mm3"),
+                             Thresholds())
 
 
 def volume_above_plane(vertices, faces, c, n):
@@ -1276,6 +1386,53 @@ def fixture_suite(path):
                                   gr["threshold"], noise, th)
     show_r("T6.max_depth_after_orient_normal", fixed)
     print(f"T6.summary | {failed} of the expected-value checks failed")
+    return failed + review_suite(fx)
+
+
+def review_suite(fx):
+    """T7: inputs that the geometry cannot support, and one valid control for
+    each. Each case must give the expected value AND the expected status.
+    Returns the number of cases that failed."""
+    th, noise = Thresholds(), Noise()
+    K = np.array([[1000.0, 0, 640], [0, 1000, 360], [0, 0, 1]])
+    P1 = K @ np.hstack([np.eye(3), np.zeros((3, 1))])
+    P2 = K @ np.hstack([np.eye(3), np.array([[-100.0], [0], [0]])])
+    tol, failed = fx["expected_tolerance"], 0
+    for c in fx["review_cases"]:
+        op = c["op"]
+        if op == "stereo":
+            r = stereo_point(P1, P2, c["x1"], c["x2"], noise, th).z
+        elif op == "accuracy":
+            r = accuracy_check(Result("gauge", c.get("measured", NAN), "mm", 0.01), c["reference"], 0.002, th)
+        elif op == "fit_plane":
+            f = fit_plane_3d(c["points"], th)
+            r = Result(op, f.rms, "mm", NAN, f.status, f.reason)
+        elif op == "fit_line":
+            f = fit_line_2d(c["points"], th)
+            r = Result(op, f.rms, "mm", NAN, f.status, f.reason)
+        elif op == "fit_circle":
+            f = fit_circle_2d(c["points"], th)
+            r = Result(op, f.radius, "mm", NAN, f.status, f.reason)
+        elif op == "region_area":
+            r = region_metrics(c["outer"], c["holes"], 0.001, 0.0002, th).area
+        elif op == "mesh_volume":
+            r = mesh_volume(c["vertices"], c["faces"])
+        elif op == "shell_volume_sum":
+            r = Result(op, sum(mesh_shell_volumes(c["vertices"], c["faces"])), "mm3")
+        elif op == "segment_clearance":
+            r = hole_to_segment_clearance(c["center"], c["radius"], c["a"], c["b"])
+        elif op == "edge_clearance":
+            r = hole_to_edge_clearance(c["hole_points"], c["edge_points"], 0.001, 0.0002, th)
+        else:
+            raise ValueError(op)
+        exp_v, exp_s = c.get("expected_value"), c["expected_status"]
+        ok = r.status == exp_s and ((exp_v is None and not math.isfinite(r.value))
+                                    or (exp_v is not None and math.isfinite(r.value) and abs(r.value - exp_v) <= tol))
+        failed += 0 if ok else 1
+        val = "n/a" if not math.isfinite(r.value) else f"{_z(r.value, 5e-4):.3f}"
+        exp = "n/a" if exp_v is None else f"{exp_v:.3f}"
+        print(f"T7.{c['name']} = {val} | {r.status} | expected {exp}, {exp_s} | {'MATCH' if ok else 'MISMATCH'} | {r.reason}")
+    print(f"T7.summary | {failed} of {len(fx['review_cases'])} review cases failed")
     return failed
 
 

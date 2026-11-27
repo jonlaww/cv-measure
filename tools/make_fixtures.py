@@ -51,6 +51,54 @@ fx = {
                  "depth_change_after_rigid_mm": 0.0, "max_depth_after_rigid_mm": 1.605,
                  "normal_length_after_rigid": 1.0},
 }
+# Review cases: inputs that the geometry cannot support, and one valid control
+# for each. Both programs must give the expected value AND the expected status.
+# A case without "expected_value" must give no finite value.
+circle = lambda c, r, n: [[c[0] + r * math.cos(2 * math.pi * i / n), c[1] + r * math.sin(2 * math.pi * i / n)] for i in range(n)]
+tet = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]
+tet_f = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+tet2 = [[5 + x, y, z] for x, y, z in tet]
+tet2_f = [[a + 4, c + 4, b + 4] for a, b, c in tet_f]                # opposite winding
+square = [[0, 0], [10, 0], [10, 10], [0, 10]]
+fx["review_cases"] = [
+    {"name": "stereo_point_in_front", "op": "stereo", "x1": [702.5, 335.0], "x2": [577.5, 335.0],
+     "expected_value": 800.0, "expected_status": "ACCEPT"},
+    {"name": "stereo_point_behind_cameras", "op": "stereo", "x1": [640.0, 360.0], "x2": [740.0, 360.0],
+     "expected_value": -1000.0, "expected_status": "REPEAT_CAPTURE"},
+    {"name": "accuracy_check_finite", "op": "accuracy", "measured": 25.01, "reference": 25.0,
+     "expected_value": 0.01, "expected_status": "ACCEPT"},
+    {"name": "accuracy_check_missing_value", "op": "accuracy", "reference": 25.0,
+     "expected_status": "COLLECT_DIFFERENT_DATA"},
+    {"name": "plane_fit_grid", "op": "fit_plane", "points": [[x, y, 0.5] for x in range(3) for y in range(3)],
+     "expected_value": 0.0, "expected_status": "ACCEPT"},
+    {"name": "plane_fit_one_position", "op": "fit_plane", "points": [[1, 2, 3]] * 8,
+     "expected_status": "COLLECT_DIFFERENT_DATA"},
+    {"name": "line_fit_one_position", "op": "fit_line", "points": [[1, 1]] * 8,
+     "expected_status": "COLLECT_DIFFERENT_DATA"},
+    {"name": "circle_fit_round", "op": "fit_circle", "points": circle([4, 5], 3.0, 12),
+     "expected_value": 3.0, "expected_status": "ACCEPT"},
+    {"name": "circle_fit_collinear", "op": "fit_circle", "points": [[i, 0.0] for i in range(8)],
+     "expected_status": "COLLECT_DIFFERENT_DATA"},
+    {"name": "region_hole_inside", "op": "region_area", "outer": square, "holes": [[[2, 2], [4, 2], [4, 4], [2, 4]]],
+     "expected_value": 96.0, "expected_status": "ACCEPT"},
+    {"name": "region_hole_outside", "op": "region_area", "outer": square, "holes": [[[20, 20], [22, 20], [22, 22], [20, 22]]],
+     "expected_status": "REPEAT_CAPTURE"},
+    {"name": "region_holes_overlap", "op": "region_area", "outer": square,
+     "holes": [[[2, 2], [5, 2], [5, 5], [2, 5]], [[4, 4], [7, 4], [7, 7], [4, 7]]],
+     "expected_status": "REPEAT_CAPTURE"},
+    {"name": "volume_one_shell", "op": "mesh_volume", "vertices": tet, "faces": tet_f,
+     "expected_value": 1.0 / 6.0, "expected_status": "ACCEPT"},
+    {"name": "volume_two_shells_opposite_winding", "op": "mesh_volume", "vertices": tet + tet2, "faces": tet_f + tet2_f,
+     "expected_status": "COLLECT_DIFFERENT_DATA"},
+    {"name": "volume_sum_of_shells", "op": "shell_volume_sum", "vertices": tet + tet2, "faces": tet_f + tet2_f,
+     "expected_value": 1.0 / 3.0, "expected_status": "ACCEPT"},
+    {"name": "clearance_known_segment_endpoint", "op": "segment_clearance", "center": [15, 3], "radius": 1.0,
+     "a": [0, 0], "b": [10, 0], "expected_value": math.hypot(5, 3) - 1.0, "expected_status": "ACCEPT"},
+    {"name": "clearance_edge_points_foot_beyond_edge", "op": "edge_clearance", "hole_points": circle([15, 3], 1.0, 24),
+     "edge_points": [[0.5 * i, 0.0] for i in range(21)], "expected_value": 2.0,
+     "expected_status": "COLLECT_DIFFERENT_DATA"},
+]
+
 out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "measurements.json")
 with open(out, "w") as f:
     json.dump(fx, f, indent=1)

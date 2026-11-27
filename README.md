@@ -109,7 +109,7 @@ To run one program by hand:
 
 ```bash
 python3 python/cv_measure.py                              # built-in tests T0-T5
-python3 python/cv_measure.py fixtures/measurements.json   # T0-T5 and the fixture suite T6
+python3 python/cv_measure.py fixtures/measurements.json   # T0-T5, the fixture suite T6, the review cases T7 (value and status)
 g++ -std=c++17 -O2 cpp/cv_measure.cpp -o build/cv_measure $(pkg-config --cflags --libs opencv4)
 ./build/cv_measure fixtures/measurements.json
 ```
@@ -145,15 +145,23 @@ python3 python/cad_inspect.py fixtures/cad/inspection.json results/cad_python.js
 build/cad_inspect fixtures/cad/inspection.json results/cad_cpp.json
 ```
 
-Each program runs the CAD-guided mode and the OpenCV baseline (one view,
-threshold, contours, homography from four fiducials) on the same captures and
-prints the timing on standard error.
+Each program runs the CAD-guided mode and the OpenCV baseline (threshold,
+contours, homography from four fiducials) on the same captures and prints the
+timing on standard error. The baseline with one view (`baseline_inspect`)
+cannot show that a feature is in the fiducial plane: it returns
+COLLECT_DIFFERENT_DATA unless you give a measured bound of the plane offset
+(`plane_evidence`). `baseline_two_view` repeats the measurement in a second
+calibrated view (`baseline_check_view`) and accepts only if the two values
+agree. Agreement is evidence, not proof: see `VERIFICATION.md`.
+
+The fixture file contains `expected_status` for each result. Each program
+exits with code 1 if a decision status or an expected value is different.
 
 To use real captures, write a file with the same structure as
 `fixtures/cad/inspection.json`: `cad` (outline, holes, features with nominal
 and tolerance), `scenes` with one entry for each capture set (`views`: image
 file, `K`, `R`, `t` from your calibration, world to camera, images already
-undistorted), `fiducials_mm`, `baseline_view`, and
+undistorted), `fiducials_mm`, `baseline_view`, `baseline_check_view`, and
 `calibration_rel_uncertainty`. Leave out `reference_synthetic`, `true_pose`
 and `occluders`. To compare the two methods on real captures, enter the
 independent reference dimensions, both results and the timing on the target

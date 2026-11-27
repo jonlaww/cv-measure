@@ -14,13 +14,14 @@ Command: `tests/run_numerical.sh`
 
 | Item | Result |
 | --- | --- |
-| Revision | `ef8f112` |
+| Revision | the commit that contains this file (review fixes after `09a434c`) |
 | Python | 3.13.18, OpenCV 5.0.0, NumPy 2.5.3 |
 | C++ | g++ 13.3.0, OpenCV 4.6.0 |
-| Output lines, each program | 132 |
+| Output lines, each program | 150 |
 | Python output = C++ output | Yes |
 | Output = `tests/expected_output.txt` | Yes |
 | Expected-value checks of the fixture suite (T6) | 14 of 14 match |
+| Review cases, value AND status (T7) | 17 of 17 match |
 | Lines from failure cases (flagged as designed) | 24 |
 
 What this establishes: the two floating-point implementations agree with each
@@ -33,7 +34,7 @@ Command: `tests/run_lean.sh` (runs `lake build` in `lean/`)
 
 | Item | Result |
 | --- | --- |
-| Revision | `ef8f112` |
+| Revision | the commit that contains this file (review fixes after `09a434c`) |
 | Lean | 4.36.0 |
 | mathlib | `v4.36.0`, commit `fc4f59e577feb1a4956671bc04ac18aaaf8cd842` |
 | Theorems | 44, in 6 files |
@@ -85,7 +86,7 @@ For later revisions, read the status of each commit on the Actions page.
 
 ## 5. CAD-guided inspection mode — numerical PASS, physical comparison PENDING
 
-Command: `tests/run_cad.sh`. Revision `de9507b`, development sandbox, and the same result in CI run 46013799107.
+Command: `tests/run_cad.sh`. Development sandbox; for the CI result read the status of the commit on the Actions page.
 
 The captures are SYNTHETIC (rendered from an as-built part with known
 deviations from the CAD: top faces only, no side walls, shadows or
@@ -99,26 +100,46 @@ captures. They are not independent physical measurements.
 | Pose error | Rotation 0.06 deg or less, position 0.12 mm or less |
 | CAD-guided features within 0.05 mm of the synthetic reference | 16 of 16 (8 features x 2 scenes); largest error 0.016 mm |
 | Python = C++ | Text output identical; largest value difference 4.9e-10 mm |
-| Failure cases flagged | Hidden hole: insufficient visibility. Both holes hidden: ambiguous pose (180 deg). |
+| Failure cases flagged | Hidden hole: insufficient visibility. Both holes hidden: ambiguous pose (180 deg). The status of each line is asserted (all features of the part). |
+| Hole near the end of an edge | Ends of the edge not known: 2.000 mm, COLLECT_DIFFERENT_DATA. Corners known from the adjacent edges: 4.831 mm, ACCEPT. |
 | Lean proofs for this mode | None |
 
-Largest absolute error of each method against the synthetic reference (mm):
+Decision-status checks (`expected_status` in the fixture file, asserted by
+both programs): 52 of 52 match. The comparison of the result files
+(`tests/compare_cad.py`) covers 59 results: 29 with status ACCEPT and a finite
+value, 30 with an expected rejection status. A missing value cannot pass a
+numerical comparison; `tests/test_comparator.py` damages the result file in
+6 ways and confirms that the comparison detects each one.
 
-| Scene | CAD-guided (4 views) | Baseline, sub-pixel edges (1 view) | Baseline, contour pixels only |
-| --- | --- | --- | --- |
-| `flat`: parts in the fiducial plane | 0.015 | 0.021 | 0.291 |
-| `raised`: plate 3 mm higher and tilted 1.5 deg | 0.016 | 0.815 | 0.508 |
+Largest absolute error of each method against the synthetic reference (mm),
+and the decision of the error checker:
 
-In the `raised` scene the baseline reports the plate length as
-101.015 +/- 0.022 mm with status ACCEPT. The true value is 100.200 mm. The
-baseline cannot see that the part left the fiducial plane.
+| Scene | CAD-guided (4 views) | Baseline, sub-pixel edges | Baseline decision, 1 view | Baseline decision, 2 views |
+| --- | --- | --- | --- | --- |
+| `flat`: parts in the fiducial plane | 0.015, ACCEPT | 0.022 | COLLECT_DIFFERENT_DATA (no plane evidence) | ACCEPT, 7 of 7 features |
+| `raised`: plate 3 mm higher and tilted 1.5 deg | 0.016, ACCEPT | 0.815 | Not ACCEPT | Plate: not ACCEPT, 6 of 6 features. Bracket (in the plane): ACCEPT |
+
+The baseline with one view measures in the fiducial plane and cannot show
+that the feature is in that plane. It now returns COLLECT_DIFFERENT_DATA
+unless the caller gives a bound of the plane offset (`plane_evidence`).
+`baseline_two_view` measures the feature in a second calibrated view and
+accepts only if the two values agree. In the `raised` scene the two values of
+the plate width differ by 0.850 mm (limit 0.082 mm) and the two values of the
+length differ by 0.162 mm (limit 0.128 mm).
+
+Limit of the two-view check: agreement of two views is evidence, not proof.
+The sensitivity depends on the angle between the views and on the direction
+of the feature. The length result above passes the limit by a small margin
+only. A plane offset that changes both views equally is not detected. A
+measured bound of the plane offset (height gauge, or the CAD-guided mode) is
+the stronger evidence.
 
 Timing in the development sandbox (2 cores, x86-64), NOT the target hardware:
 
-| Program | CAD-guided, 4 views | Baseline, 1 view |
+| Program | CAD-guided, 4 views | Baseline, 2 views |
 | --- | --- | --- |
-| C++ | 0.4 s | 0.005 s |
-| Python | 6.6 to 6.9 s | 0.07 s |
+| C++ | 0.4 s | 0.008 s |
+| Python | 4.1 to 4.4 s | 0.12 to 0.13 s |
 
 Pending, in `fixtures/cad/physical_comparison.json` (`python3 tools/compare_methods.py`):
 
@@ -156,3 +177,21 @@ Benchmark of identical captures (scene `flat`, 4 views, 2.93 MB), `benchmarks/de
   reports 30.5 s per scene on an NVIDIA H100 for BOP-Industrial, and 1.6 s for
   5 instances when the object class is known.
 
+
+## Review of `09a434c`: paths that returned ACCEPT without support — FIXED
+
+Each case is in the shared fixtures. Both programs assert the value AND the
+decision status (`T7.*` in `tests/expected_output.txt`, `status_check.*` and
+`value_check.*` in the CAD programs).
+
+| Finding | Before | Now |
+| --- | --- | --- |
+| CAD mode, hole beyond the end of an edge | 2.000 mm, ACCEPT | Ends not known: COLLECT_DIFFERENT_DATA. Corners known (adjacent edges fitted): 4.831 mm, ACCEPT |
+| Stereo point behind both cameras | -1000 mm, ACCEPT | REPEAT_CAPTURE: finite point and positive depth in each view are required |
+| Missing value (NaN) in the accuracy check and in the comparison of result files | ACCEPT, exit code 0 | COLLECT_DIFFERENT_DATA; `check_uncertainty` refuses a result that is not finite; the comparison fails on a missing value and asserts the status of each failure case |
+| Baseline with one view, part not in the fiducial plane | 60.639 mm, ACCEPT (true 60.000) | COLLECT_DIFFERENT_DATA without plane evidence; two-view check rejects the raised plate |
+| Plane fit of 8 identical points; hole outside the outline | ACCEPT | COLLECT_DIFFERENT_DATA (rank); REPEAT_CAPTURE (hole not inside, or holes overlap) |
+| Two closed shells with opposite winding | Volume 0, ACCEPT | COLLECT_DIFFERENT_DATA; `mesh_shell_volumes` gives the volume of each shell |
+| Found during the review: line fit of identical points; circle fit of collinear points | ACCEPT; unhandled exception (Python) | COLLECT_DIFFERENT_DATA |
+
+No Lean theorem changed. The new checks are runtime code and are not proved.

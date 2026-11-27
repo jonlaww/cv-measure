@@ -16,12 +16,23 @@ code=$?
 if [ "$code" = 4 ]; then echo "ACCELERATOR PATH: NOT RUN (JAX is not installed)"; exit 4; fi
 python3 - <<'PY' || exit 1
 import json
-e = json.load(open("tests/expected_cad_values.json"))["values"]
-a = json.load(open("results/cad_accel.json"))["values"]
+import math
+e = json.load(open("tests/expected_cad_values.json"))["results"]
+a = json.load(open("results/cad_accel.json"))["results"]
 limit = json.load(open("fixtures/cad/inspection.json"))["cross_language_limit_mm"]
-d = max(abs(a[k] - e[k]) for k in a)
-print(f"values compared with the expected values: {len(a)}, largest difference {d:.2e} mm (limit {limit})")
-raise SystemExit(1 if d > limit else 0)
+bad, worst = 0, 0.0
+for k, r in a.items():
+    x = e[k]
+    if r["status"] != x["status"] or (r["value"] is None) != (x["value"] is None):
+        bad += 1
+        print("PROBLEM:", k, r, "expected", x)
+    elif r["value"] is not None:
+        if not math.isfinite(r["value"]):
+            bad += 1
+        else:
+            worst = max(worst, abs(r["value"] - x["value"]))
+print(f"results compared with the expected results (value and status): {len(a)}, largest difference {worst:.2e} mm (limit {limit})")
+raise SystemExit(1 if bad or worst > limit or not a else 0)
 PY
 grep '^summary' results/cad_accel.txt
 if [ "$code" = 3 ]; then echo "ACCELERATOR PATH: results correct, but NO operation ran on a GPU or TPU"; exit 3; fi

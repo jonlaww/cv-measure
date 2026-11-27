@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -32,6 +33,7 @@ using V3 = cv::Vec3d;                 // give 2D points as V3(x, y, 0)
 using Tri = std::array<int, 3>;
 
 static const double NaN = std::numeric_limits<double>::quiet_NaN();
+static const double DEGENERATE = 1e-12;   // relative size below which a point set has no extent
 static const double PI = 3.14159265358979323846;
 static double rad(double d) { return d * PI / 180.0; }
 static double deg(double r) { return r * 180.0 / PI; }
@@ -86,8 +88,13 @@ struct Result {
     double bound = NaN;     // worst-case absolute error bound (NaN = not supported)
 };
 
-// Flag an accepted result whose expanded uncertainty is too large.
+// Last gate of each measurement. An accepted result must be a finite number,
+// and its expanded uncertainty must not be too large.
 Result check_uncertainty(Result r, const Thresholds& th) {
+    if (r.status == ACCEPT && !std::isfinite(r.value)) {
+        r.status = DIFFERENT;
+        r.reason = "the result is not a finite number";
+    }
     if (r.status == ACCEPT && std::isfinite(r.u) && r.value != 0) {
         double rel = th.coverage_k * r.u / std::abs(r.value);
         if (rel > th.max_rel_uncertainty) {
@@ -137,7 +144,10 @@ Result accuracy_check(const Result& measured, double reference, double u_referen
     double err = measured.value - reference;
     double u = std::hypot(std::isfinite(measured.u) ? measured.u : 0.0, u_reference);
     Result r{"accuracy:" + measured.name, err, measured.units, u, ACCEPT, "ok"};
-    if (measured.status != ACCEPT) {
+    if (!(std::isfinite(measured.value) && std::isfinite(reference) && std::isfinite(u_reference))) {
+        r.status = DIFFERENT;
+        r.reason = "the measured value or the reference is not a finite number";
+    } else if (measured.status != ACCEPT) {
         r.status = measured.status;
         r.reason = "measurement was not accepted: " + measured.reason;
     } else if (std::abs(err) > th.max_accuracy_error) {
@@ -162,6 +172,7 @@ double clearance_error_bound(double eps_d, double eps_r) { return eps_d + eps_r;
 // FAIL: the true value is below the limit      (Lean: conformance_fail).
 // UNDECIDED: the measurement cannot decide; decrease the bound.
 std::string conformance(double value, double bound, double lower_limit) {
+    if (!(std::isfinite(value) && std::isfinite(bound) && std::isfinite(lower_limit))) return "UNDECIDED";
     if (value - bound >= lower_limit) return "PASS";
     if (value + bound < lower_limit) return "FAIL";
     return "UNDECIDED";
@@ -328,6 +339,13 @@ LineFit fit_line_2d(const std::vector<Pt2>& P, const Thresholds& th) {
         Pt2 q = p - c;
         sxx += q.x * q.x; syy += q.y * q.y; sxy += q.x * q.y;
     }
+    bool finite = true;
+    for (const Pt2& p : P) finite = finite && std::isfinite(p.x) && std::isfinite(p.y);
+    if (!finite || sxx + syy <= DEGENERATE * std::max(1.0, c.x * c.x + c.y * c.y)) {
+        f.status = DIFFERENT;
+        f.reason = "line fit: the points are not finite or are all at one position";
+        return f;
+    }
     double ang = 0.5 * std::atan2(2 * sxy, sxx - syy);
     Pt2 d(std::cos(ang), std::sin(ang));
     if (d.x < 0) d = -d;
@@ -378,8 +396,27 @@ CircleFit fit_circle_2d(const std::vector<Pt2>& P, const Thresholds& th) {
         A.at<double>(i, 0) = 2 * q.x; A.at<double>(i, 1) = 2 * q.y; A.at<double>(i, 2) = 1;
         b.at<double>(i) = q.x * q.x + q.y * q.y;
     }
+    // the points must spread in two directions: one point or one straight line has no circle
+    bool finite = true;
+    cv::Mat Q(f.n, 2, CV_64F), sv;
+    for (int i = 0; i < f.n; ++i) {
+        finite = finite && std::isfinite(P[i].x) && std::isfinite(P[i].y);
+        Q.at<double>(i, 0) = P[i].x - m.x;
+        Q.at<double>(i, 1) = P[i].y - m.y;
+    }
+    if (finite) cv::SVD::compute(Q, sv, cv::SVD::NO_UV);
+    if (!finite || sv.at<double>(0) <= 0 || sv.at<double>(1) <= 1e-6 * sv.at<double>(0)) {
+        f.status = DIFFERENT;
+        f.reason = "circle fit: the points are not finite, at one position, or on one straight line";
+        return f;
+    }
     cv::solve(A, b, sol, cv::DECOMP_SVD);
     double a0 = sol.at<double>(0), b0 = sol.at<double>(1), c0 = sol.at<double>(2);
+    if (!(std::isfinite(a0) && std::isfinite(b0) && std::isfinite(c0) && c0 + a0 * a0 + b0 * b0 > 0)) {
+        f.status = DIFFERENT;
+        f.reason = "circle fit: no finite circle through the points";
+        return f;
+    }
     f.valid = true;
     f.center = m + Pt2(a0, b0);
     f.radius = std::sqrt(c0 + a0 * a0 + b0 * b0);
@@ -398,7 +435,7 @@ CircleFit fit_circle_2d(const std::vector<Pt2>& P, const Thresholds& th) {
     double gap = ang.front() + 360.0 - ang.back();
     for (size_t i = 0; i + 1 < ang.size(); ++i) gap = std::max(gap, ang[i + 1] - ang[i]);
     f.arc_deg = 360.0 - gap;
-    f.cov = JtJ.inv();
+    f.cov = JtJ.inv(cv::DECOMP_SVD);
     if (f.arc_deg < th.min_arc_deg) {
         f.status = DIFFERENT;
         f.reason = fmt("circle fit sees a %.1f deg arc, needs %.1f deg", f.arc_deg, th.min_arc_deg);
@@ -433,7 +470,19 @@ PlaneFit fit_plane_3d(const std::vector<V3>& P, const Thresholds& th) {
     cv::Mat A(f.n, 3, CV_64F), w, u, vt;
     for (int i = 0; i < f.n; ++i)
         for (int k = 0; k < 3; ++k) A.at<double>(i, k) = P[i][k] - c[k];
+    bool finite = true;
+    for (const V3& p : P) finite = finite && std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+    if (!finite) {
+        f.status = DIFFERENT;
+        f.reason = "plane fit: a point is not finite";
+        return f;
+    }
     cv::SVD::compute(A, w, u, vt);
+    if (w.at<double>(0) <= DEGENERATE * std::max(1.0, cv::norm(c))) {      // rank 0: before any division
+        f.status = DIFFERENT;
+        f.reason = "plane fit: all points are at one position";
+        return f;
+    }
     V3 n(vt.at<double>(2, 0), vt.at<double>(2, 1), vt.at<double>(2, 2));
     if (n[2] < 0) n = -n;
     double rr = 0;
@@ -573,6 +622,44 @@ bool polygon_is_simple(const std::vector<Pt2>& p) {
     return true;
 }
 
+// True if an edge of polygon a crosses an edge of polygon b.
+static bool edges_cross(const std::vector<Pt2>& a, const std::vector<Pt2>& b) {
+    for (size_t i = 0; i < a.size(); ++i) {
+        Pt2 p = a[i], q = a[(i + 1) % a.size()];
+        for (size_t j = 0; j < b.size(); ++j) {
+            Pt2 c = b[j], d = b[(j + 1) % b.size()];
+            if (cross2(p, q, c) * cross2(p, q, d) < 0 && cross2(c, d, p) * cross2(c, d, q) < 0) return true;
+        }
+    }
+    return false;
+}
+
+// True if pt is inside the polygon or on its boundary (cv::pointPolygonTest).
+bool point_in_polygon(Pt2 pt, const std::vector<Pt2>& poly) {
+    std::vector<cv::Point2f> c(poly.begin(), poly.end());
+    return cv::pointPolygonTest(c, cv::Point2f(static_cast<float>(pt.x), static_cast<float>(pt.y)), false) >= 0;
+}
+
+// Each hole must be inside the outer outline, and two holes must not overlap.
+bool holes_valid(const std::vector<Pt2>& outer, const std::vector<std::vector<Pt2>>& holes, std::string& reason) {
+    for (size_t k = 0; k < holes.size(); ++k) {
+        bool inside = !edges_cross(holes[k], outer);
+        for (const Pt2& q : holes[k]) inside = inside && point_in_polygon(q, outer);
+        if (!inside) {
+            reason = fmt("hole %d is not inside the outer outline; check the segmentation", static_cast<int>(k));
+            return false;
+        }
+        for (size_t m = 0; m < k; ++m)
+            if (edges_cross(holes[k], holes[m]) || point_in_polygon(holes[k][0], holes[m]) ||
+                point_in_polygon(holes[m][0], holes[k])) {
+                reason = fmt("holes %d and %d overlap; check the segmentation", static_cast<int>(m), static_cast<int>(k));
+                return false;
+            }
+    }
+    reason = "ok";
+    return true;
+}
+
 static bool in_triangle(Pt2 p, Pt2 a, Pt2 b, Pt2 c) {
     return cross2(a, b, p) >= 0 && cross2(b, c, p) >= 0 && cross2(c, a, p) >= 0;
 }
@@ -638,13 +725,18 @@ RegionMetrics region_metrics(const std::vector<Pt2>& outer,
     std::vector<std::vector<Pt2>> loops{outer};
     loops.insert(loops.end(), holes.begin(), holes.end());
     std::string status = ACCEPT, reason = "ok";
-    bool short_loop = false, crossing = false;
+    bool short_loop = false, crossing = false, not_finite = false;
     for (const auto& q : loops) {
+        for (const Pt2& p : q) not_finite = not_finite || !(std::isfinite(p.x) && std::isfinite(p.y));
         if (q.size() < 3) short_loop = true;
-        else if (!polygon_is_simple(q)) crossing = true;
     }
+    if (!short_loop && !not_finite)
+        for (const auto& q : loops) crossing = crossing || !polygon_is_simple(q);
+    std::string why;
     if (short_loop) { status = DIFFERENT; reason = "an outline has fewer than 3 points"; }
+    else if (not_finite) { status = DIFFERENT; reason = "an outline has a point that is not finite"; }
     else if (crossing) { status = REPEAT; reason = "an outline crosses itself; check the segmentation"; }
+    else if (!holes_valid(outer, holes, why)) { status = REPEAT; reason = why; }
     if (status != ACCEPT)
         return {{"length", NaN, "mm", NaN, status, reason}, {"width", NaN, "mm", NaN, status, reason},
                 {"perimeter", NaN, "mm", NaN, status, reason}, {"area", NaN, "mm2", NaN, status, reason}};
@@ -804,7 +896,21 @@ StereoPoint stereo_point(const cv::Mat& P1, const cv::Mat& P2, Pt2 x1, Pt2 x2,
     var += 2 * std::pow(sp.X[2] * noise.calib_rel, 2);
     sp.z = {"depth_Z", sp.X[2], "mm", std::sqrt(var), ACCEPT, "ok"};
     double worst = std::max(sp.reproj1_px, sp.reproj2_px);
-    if (worst > th.max_reproj_px) {
+    // depth of the point in each camera frame: third component of P [X, 1] (for P = K [R | t])
+    auto depth_in = [&](const cv::Mat& P) {
+        return P.at<double>(2, 0) * sp.X[0] + P.at<double>(2, 1) * sp.X[1] + P.at<double>(2, 2) * sp.X[2] + P.at<double>(2, 3);
+    };
+    double z1 = depth_in(P1), z2 = depth_in(P2);
+    bool finite = std::isfinite(sp.X[0]) && std::isfinite(sp.X[1]) && std::isfinite(sp.X[2]) &&
+                  std::isfinite(worst) && std::isfinite(sp.z.u);
+    if (!finite) {
+        sp.z.status = REPEAT;
+        sp.z.reason = "triangulation did not give a finite point; the rays are parallel or the match is wrong";
+    } else if (std::min(z1, z2) <= 0) {
+        sp.z.status = REPEAT;
+        sp.z.reason = fmt("the point is behind a camera (depth %.1f and %.1f); wrong match: the disparity has "
+                          "the wrong sign", z1, z2);
+    } else if (worst > th.max_reproj_px) {
         sp.z.status = REPEAT;
         sp.z.reason = fmt("reprojection error %.2f px exceeds %.2f px; wrong match or old calibration",
                           worst, th.max_reproj_px);
@@ -848,16 +954,61 @@ int mesh_boundary_edges(const std::vector<Tri>& F) {
     return open;
 }
 
-// Enclosed volume: V = (1/6) |sum a . (b x c)|. Needs a CLOSED mesh.
+// Groups the triangles into connected shells (triangles that share a vertex
+// are in one shell). Returns lists of face indices.
+std::vector<std::vector<int>> mesh_shells(const std::vector<Tri>& F) {
+    std::map<int, int> parent;
+    std::function<int(int)> find = [&](int x) {
+        if (!parent.count(x)) parent[x] = x;
+        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+    };
+    for (const Tri& f : F) { parent[find(f[1])] = find(f[0]); parent[find(f[2])] = find(f[0]); }
+    std::vector<int> roots;
+    std::map<int, std::vector<int>> shells;
+    for (size_t i = 0; i < F.size(); ++i) {
+        int r = find(F[i][0]);
+        if (!shells.count(r)) roots.push_back(r);
+        shells[r].push_back(static_cast<int>(i));
+    }
+    std::vector<std::vector<int>> out;
+    for (int r : roots) out.push_back(shells[r]);
+    return out;
+}
+
+// |volume| of each connected shell, alone. The caller decides if a shell is a
+// separate solid (add) or a cavity inside another shell (subtract).
+std::vector<double> mesh_shell_volumes(const std::vector<V3>& V, const std::vector<Tri>& F) {
+    std::vector<double> out;
+    for (const auto& idx : mesh_shells(F)) {
+        double v = 0;
+        for (int i : idx) v += V[F[i][0]].dot(V[F[i][1]].cross(V[F[i][2]]));
+        out.push_back(std::abs(v) / 6.0);
+    }
+    return out;
+}
+
+// Enclosed volume of ONE closed shell: V = (1/6) |sum a . (b x c)|. A mesh
+// with two or more shells is refused: signed volumes of shells with opposite
+// winding cancel, and a shell can be a solid or a cavity.
 Result mesh_volume(const std::vector<V3>& V, const std::vector<Tri>& F) {
+    bool finite = !F.empty();
+    for (const V3& p : V) finite = finite && std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+    if (!finite)
+        return {"volume", NaN, "mm3", NaN, DIFFERENT, "mesh is empty or has a vertex that is not finite"};
     int open_edges = mesh_boundary_edges(F);
     if (open_edges)
         return {"volume", NaN, "mm3", NaN, DIFFERENT,
                 fmt("mesh is open (%d boundary edges); scan the hidden faces or use "
                     "volume_above_plane with a base plane", open_edges)};
+    int shells = static_cast<int>(mesh_shells(F).size());
+    if (shells > 1)
+        return {"volume", NaN, "mm3", NaN, DIFFERENT,
+                fmt("mesh has %d separate closed shells; measure one shell, or use mesh_shell_volumes "
+                    "and decide which shells are solids and which are cavities", shells)};
     double v = 0;
     for (const Tri& f : F) v += V[f[0]].dot(V[f[1]].cross(V[f[2]]));
-    return {"volume", std::abs(v) / 6.0, "mm3", NaN, ACCEPT, "ok"};
+    return check_uncertainty({"volume", std::abs(v) / 6.0, "mm3", NaN, ACCEPT, "ok"}, Thresholds());
 }
 
 // Volume between an OPEN surface and a base plane (c, n): sum of
@@ -1121,6 +1272,81 @@ static std::set<std::string> read_strings(const cv::FileNode& n) {
     return v;
 }
 
+static std::vector<V3> read_points3(const cv::FileNode& n) {
+    std::vector<V3> v;
+    for (const auto& e : n) v.emplace_back(static_cast<double>(e[0]), static_cast<double>(e[1]), static_cast<double>(e[2]));
+    return v;
+}
+
+static std::vector<Tri> read_faces(const cv::FileNode& n) {
+    std::vector<Tri> v;
+    for (const auto& e : n) v.push_back({static_cast<int>(e[0]), static_cast<int>(e[1]), static_cast<int>(e[2])});
+    return v;
+}
+
+// T7: inputs that the geometry cannot support, and one valid control for each.
+// Each case must give the expected value AND the expected status.
+// Returns the number of cases that failed.
+static int review_suite(cv::FileStorage& fx) {
+    const Thresholds th;
+    const Noise noise;
+    const cv::Matx33d K(1000, 0, 640, 0, 1000, 360, 0, 0, 1);
+    cv::Mat P1 = cv::Mat(K * cv::Matx34d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0));
+    cv::Mat P2 = cv::Mat(K * cv::Matx34d(1, 0, 0, -100.0, 0, 1, 0, 0, 0, 0, 1, 0));
+    const double tol = static_cast<double>(fx["expected_tolerance"]);
+    int failed = 0, count = 0;
+    for (const auto& c : fx["review_cases"]) {
+        const std::string op = static_cast<std::string>(c["op"]);
+        Result r;
+        if (op == "stereo") {
+            std::vector<double> a = read_numbers(c["x1"]), b = read_numbers(c["x2"]);
+            r = stereo_point(P1, P2, {a[0], a[1]}, {b[0], b[1]}, noise, th).z;
+        } else if (op == "accuracy") {
+            double m = c["measured"].empty() ? NaN : static_cast<double>(c["measured"]);
+            r = accuracy_check({"gauge", m, "mm", 0.01, ACCEPT, "ok"}, static_cast<double>(c["reference"]), 0.002, th);
+        } else if (op == "fit_plane") {
+            PlaneFit f = fit_plane_3d(read_points3(c["points"]), th);
+            r = {op, f.rms, "mm", NaN, f.status, f.reason};
+        } else if (op == "fit_line") {
+            LineFit f = fit_line_2d(read_points(c["points"]), th);
+            r = {op, f.rms, "mm", NaN, f.status, f.reason};
+        } else if (op == "fit_circle") {
+            CircleFit f = fit_circle_2d(read_points(c["points"]), th);
+            r = {op, f.radius, "mm", NaN, f.status, f.reason};
+        } else if (op == "region_area") {
+            std::vector<std::vector<Pt2>> holes;
+            for (const auto& h : c["holes"]) holes.push_back(read_points(h));
+            r = region_metrics(read_points(c["outer"]), holes, 0.001, 0.0002, th).area;
+        } else if (op == "mesh_volume") {
+            r = mesh_volume(read_points3(c["vertices"]), read_faces(c["faces"]));
+        } else if (op == "shell_volume_sum") {
+            double sum = 0;
+            for (double v : mesh_shell_volumes(read_points3(c["vertices"]), read_faces(c["faces"]))) sum += v;
+            r = {op, sum, "mm3", NaN, ACCEPT, "ok"};
+        } else if (op == "segment_clearance") {
+            std::vector<double> ce = read_numbers(c["center"]), a = read_numbers(c["a"]), b = read_numbers(c["b"]);
+            r = hole_to_segment_clearance({ce[0], ce[1], 0}, static_cast<double>(c["radius"]), {a[0], a[1], 0}, {b[0], b[1], 0});
+        } else if (op == "edge_clearance") {
+            r = hole_to_edge_clearance(read_points(c["hole_points"]), read_points(c["edge_points"]), 0.001, 0.0002, th);
+        } else {
+            throw std::runtime_error("unknown review case " + op);
+        }
+        const bool has_v = !c["expected_value"].empty();
+        const double exp_v = has_v ? static_cast<double>(c["expected_value"]) : NaN;
+        const std::string exp_s = static_cast<std::string>(c["expected_status"]);
+        bool ok = r.status == exp_s && ((!has_v && !std::isfinite(r.value)) ||
+                                        (has_v && std::isfinite(r.value) && std::abs(r.value - exp_v) <= tol));
+        failed += ok ? 0 : 1;
+        ++count;
+        std::string val = std::isfinite(r.value) ? fmt("%.3f", zz(r.value, 5e-4)) : "n/a";
+        std::string exp = has_v ? fmt("%.3f", exp_v) : "n/a";
+        std::printf("T7.%s = %s | %s | expected %s, %s | %s | %s\n", static_cast<std::string>(c["name"]).c_str(),
+                    val.c_str(), r.status.c_str(), exp.c_str(), exp_s.c_str(), ok ? "MATCH" : "MISMATCH", r.reason.c_str());
+    }
+    std::printf("T7.summary | %d of %d review cases failed\n", failed, count);
+    return failed;
+}
+
 // T6: shared fixtures. Both programs read the same JSON file, print the same
 // lines and compare them with the expected values in the file.
 // Returns the number of checks that failed.
@@ -1233,7 +1459,7 @@ static int fixture_suite(const std::string& path) {
     show_r("T6.max_depth_after_orient_normal",
            max_depth_below_plane(P2, refit.centroid, orient_normal(refit.normal, sensor), thr, noise, th));
     std::printf("T6.summary | %d of the expected-value checks failed\n", failed);
-    return failed;
+    return failed + review_suite(fx);
 }
 
 static int builtin_tests() {

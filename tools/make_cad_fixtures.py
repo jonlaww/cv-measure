@@ -132,6 +132,35 @@ for si, SCENE in enumerate(scene_poses):
     scenes[SCENE] = {"views": views,
                      "true_pose": {k: {"R": v[0].tolist(), "t": v[1]} for k, v in scene_poses[SCENE].items()}}
 
+# Unit cases for the hole-to-edge feature: a hole of radius 1 at (15, 3) and an edge from (0, 0) to (10, 0).
+hole_pts = circle([15, 3], 2.0, 24)
+edge_pts = [[0.5 * i, 0.0] for i in range(21)]
+edge_cases = [
+    # the ends of the edge are not known: the perpendicular value (2.0) must not be accepted
+    {"name": "hole_to_edge_ends_not_known", "kind": "hole_to_edge", "groups": [hole_pts, edge_pts]},
+    # the neighbour edges give the corners (0, 0) and (10, 0): the nearest point is a corner
+    {"name": "hole_to_edge_corners_known", "kind": "hole_to_edge",
+     "groups": [hole_pts, edge_pts, [[0.0, -0.5 * i] for i in range(1, 17)], [[10.0, -0.5 * i] for i in range(1, 17)]]},
+    # control: the foot is on the edge
+    {"name": "hole_to_edge_foot_on_edge", "kind": "hole_to_edge", "groups": [circle([5, 3], 2.0, 24), edge_pts]},
+]
+A, D, R_ = "ACCEPT", "COLLECT_DIFFERENT_DATA", "REPEAT_CAPTURE"
+plate = ["length", "width", "H1_diameter", "H2_diameter", "H1_to_edge0", "H1_H2_distance"]
+expected_status = {"edge_case.hole_to_edge_ends_not_known": D, "edge_case.hole_to_edge_corners_known": A,
+                   "edge_case.hole_to_edge_foot_on_edge": A,
+                   "FAIL_hide_H1.plate_A.H1_diameter": D, "FAIL_hide_H1.plate_A.H1_to_edge0": D,
+                   "FAIL_hide_H1.plate_A.H1_H2_distance": D,
+                   "FAIL_hide_H1.plate_A.H2_diameter": A, "FAIL_hide_H1.plate_A.length": A, "FAIL_hide_H1.plate_A.width": A}
+for f_ in plate:
+    expected_status[f"FAIL_hide_both_holes.plate_A.{f_}"] = D        # ambiguous pose
+    expected_status[f"flat.cad.plate_A.{f_}"] = A
+    expected_status[f"raised.cad.plate_A.{f_}"] = A
+    expected_status[f"flat.baseline1.plate_A.{f_}"] = D              # one view: no evidence of the plane
+    expected_status[f"raised.baseline1.plate_A.{f_}"] = "NOT_ACCEPT"
+    expected_status[f"flat.baseline2.plate_A.{f_}"] = A              # a second view agrees
+    expected_status[f"raised.baseline2.plate_A.{f_}"] = "NOT_ACCEPT"  # the plate is off the fiducial plane
+expected_status["raised.baseline2.bracket_B.H1_diameter"] = A        # the bracket stays in the plane
+
 fx = {
     "description": "Synthetic fixtures for CAD-guided inspection. Units: mm and pixels.",
     "cad": cad,
@@ -139,6 +168,12 @@ fx = {
     "scene_order": list(scene_poses),
     "fiducials_mm": fiducials,
     "baseline_view": 0,
+    "baseline_check_view": 1,
+    "edge_cases": edge_cases,
+    "expected_status": expected_status,
+    "expected_value": {"edge_case.hole_to_edge_corners_known": math.hypot(5, 3) - 1.0,
+                       "edge_case.hole_to_edge_foot_on_edge": 2.0},
+    "expected_tolerance_mm": 0.001,
     "reference_synthetic": truth,
     "accuracy_limit_mm": 0.05,
     "calibration_rel_uncertainty": 0.0002,

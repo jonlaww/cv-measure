@@ -77,6 +77,8 @@ Repository: https://github.com/jonlaww/cv-measure
 | --- | --- | --- |
 | https://github.com/jonlaww/cv-measure/actions/runs/45914955804 | `90d7626` | `numerical` and `lean`: success (first run) |
 | https://github.com/jonlaww/cv-measure/actions/runs/46013799107 | `de9507b` | `numerical` (now with the CAD-guided tests) and `lean`: success |
+| https://github.com/jonlaww/cv-measure/actions/runs/46016288588 | `6d5b194` | `lean`: success. `numerical`: FAILED in the artifact copy step (two files with one name). All tests before it passed. |
+| https://github.com/jonlaww/cv-measure/actions/runs/46016963289 | `cfb976d` | `numerical` (setup script, CAD tests, accelerator test on CPU, benchmark) and `lean`: success |
 
 Each job runs in a fresh ubuntu-24.04 VM. The physical validation steps report PENDING, as designed.
 For later revisions, read the status of each commit on the Actions page.
@@ -143,6 +145,9 @@ Benchmark of identical captures (scene `flat`, 4 views, 2.93 MB), `benchmarks/de
 | C++ | CPU | 0.50 | 0.41 | 0.0146 |
 | Python, NumPy | CPU | 3.94 | 3.57 | 0.0146 |
 | Python, JAX | CPU (no accelerator found) | 4.64 | 2.65 | 0.0146 |
+| C++ (GitHub CI runner, run 46016288588) | CPU | 0.44 | 0.34 | 0.0146 |
+| Python, NumPy (GitHub CI runner) | CPU | 3.59 | 3.33 | 0.0146 |
+| Python, JAX (GitHub CI runner) | CPU (no accelerator found) | 3.08 | 2.12 | 0.0146 |
 | Python, JAX on a TPU | | PENDING | PENDING | PENDING |
 
 - Cloud transfer time: not applicable here (all on one host). PENDING for a remote TPU.

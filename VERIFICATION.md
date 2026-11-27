@@ -73,15 +73,54 @@ until this section has data. See "Physical validation procedure" in `README.md`.
 
 Repository: https://github.com/jonlaww/cv-measure
 
+| Run | Revision | Jobs |
+| --- | --- | --- |
+| https://github.com/jonlaww/cv-measure/actions/runs/45914955804 | `90d7626` | `numerical` and `lean`: success (first run) |
+| https://github.com/jonlaww/cv-measure/actions/runs/46013799107 | `de9507b` | `numerical` (now with the CAD-guided tests) and `lean`: success |
+
+Each job runs in a fresh ubuntu-24.04 VM. The physical validation steps report PENDING, as designed.
+For later revisions, read the status of each commit on the Actions page.
+
+## 5. CAD-guided inspection mode — numerical PASS, physical comparison PENDING
+
+Command: `tests/run_cad.sh`. Revision `de9507b`, development sandbox, and the same result in CI run 46013799107.
+
+The captures are SYNTHETIC (rendered from an as-built part with known
+deviations from the CAD: top faces only, no side walls, shadows or
+highlights). The "reference" values below are the values used to render the
+captures. They are not independent physical measurements.
+
 | Item | Result |
 | --- | --- |
-| Run | https://github.com/jonlaww/cv-measure/actions/runs/45914955804 |
-| Revision | `90d7626378dbfa3328ed12ecbff954beae9db3fc` |
-| Job `numerical` (fresh ubuntu-24.04 VM) | Success: pinned dependencies installed, C++ built, Python = C++ = expected output |
-| Job `lean` (fresh ubuntu-24.04 VM) | Success: `lake exe cache get`, `lake build`, axiom audit |
-| Physical validation step | Reports PENDING, as designed |
+| Captures | 2 scenes x 4 calibrated views (1 RGB, 7 monochrome), 1280 x 960, about 0.3 mm/pixel |
+| Parts identified | 2 of 2 in each scene (`plate_A`, `bracket_B`), each matched in 4 views |
+| Pose error | Rotation 0.06 deg or less, position 0.12 mm or less |
+| CAD-guided features within 0.05 mm of the synthetic reference | 16 of 16 (8 features x 2 scenes); largest error 0.016 mm |
+| Python = C++ | Text output identical; largest value difference 4.9e-10 mm |
+| Failure cases flagged | Hidden hole: insufficient visibility. Both holes hidden: ambiguous pose (180 deg). |
+| Lean proofs for this mode | None |
 
-This was the first CI run. Sections 1 and 2 above are from the development
-sandbox at revision `ef8f112`; the CI run repeats both checks from a fresh
-checkout of `90d7626`, which has the same source plus this report.
-For later revisions, read the status of each commit on the Actions page.
+Largest absolute error of each method against the synthetic reference (mm):
+
+| Scene | CAD-guided (4 views) | Baseline, sub-pixel edges (1 view) | Baseline, contour pixels only |
+| --- | --- | --- | --- |
+| `flat`: parts in the fiducial plane | 0.015 | 0.021 | 0.291 |
+| `raised`: plate 3 mm higher and tilted 1.5 deg | 0.016 | 0.815 | 0.508 |
+
+In the `raised` scene the baseline reports the plate length as
+101.015 +/- 0.022 mm with status ACCEPT. The true value is 100.200 mm. The
+baseline cannot see that the part left the fiducial plane.
+
+Timing in the development sandbox (2 cores, x86-64), NOT the target hardware:
+
+| Program | CAD-guided, 4 views | Baseline, 1 view |
+| --- | --- | --- |
+| C++ | 0.4 s | 0.005 s |
+| Python | 6.6 to 6.9 s | 0.07 s |
+
+Pending, in `fixtures/cad/physical_comparison.json` (`python3 tools/compare_methods.py`):
+
+- Both methods on identical REAL captures.
+- Independent reference dimensions of the physical parts.
+- Timing on the target hardware.
+

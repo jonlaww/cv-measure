@@ -39,7 +39,10 @@ PUBLISHED_CONTEXT = {
 
 def run(cmd):
     t0 = time.perf_counter()
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT)
+    except OSError as e:
+        return None, time.perf_counter() - t0, [f"{cmd[0]} not found ({e.strerror})"]
     wall = time.perf_counter() - t0
     if p.returncode != 0:
         return None, wall, p.stderr.strip().splitlines()[-1:] or ["failed"]
@@ -58,6 +61,7 @@ def main():
         "cpp-cpu": [os.path.join("build", "cad_inspect"), FIX],
         "python-numpy-cpu": [py, os.path.join("python", "cad_inspect.py"), FIX, "--accel", "none"],
         "python-jax": [py, os.path.join("python", "cad_inspect.py"), FIX, "--accel", "jax"],
+        "python-torch": [py, os.path.join("python", "cad_inspect.py"), FIX, "--accel", "torch"],
     }
     fx = json.load(open(os.path.join(ROOT, FIX)))
     scene = fx["scene_order"][0]

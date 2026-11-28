@@ -1,0 +1,8 @@
+# Optional PyTorch backend for the CAD-guided mode (python/accel.py --accel torch).
+# For CPU hosts (and CI), install with --extra-index-url https://download.pytorch.org/whl/cpu
+# so pip does not download Linux CUDA libraries. On accelerator hosts (Python >= 3.11):
+#   Cloud TPU / Colab TPU: pip install -U torch torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu
+#   Linux CUDA 13:         pip install -U torch
+#   Linux CUDA 12:         pip install -U torch --index-url https://download.pytorch.org/whl/cu128
+#   macOS Apple Silicon:   pip install -U torch   (uses Metal / MPS automatically)
+torch==2.15.0

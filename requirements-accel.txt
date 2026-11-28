@@ -1,4 +1,6 @@
-# Optional. Only for the accelerator path of the CAD-guided mode (python/accel.py).
-# This pin is the CPU build from PyPI. On a TPU host, install the JAX build that
-# your TPU runtime documents, then run tools/record_environment.py to record it.
+# Optional JAX backend for the CAD-guided mode (python/accel.py --accel jax).
+# This pin is the CPU build from PyPI (Python >= 3.12). On accelerator hosts:
+#   Cloud TPU VM:     pip install -U "jax[tpu]"
+#   Linux CUDA 13/12: pip install -U "jax[cuda13]"   (or "jax[cuda12]")
+# For the PyTorch / TorchTPU backend, see requirements-torch.txt.
 jax==0.12.1

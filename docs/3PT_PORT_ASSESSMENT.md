@@ -52,27 +52,32 @@ latency. Measure them before any other optimisation.
 ## 3. What runs on the accelerator in this repository
 
 The 3PT-inspired mode (`python/cad_inspect.py`) has two tensor operations.
-With `--accel jax` they run through JAX on the device that JAX finds:
+With `--accel jax` or `--accel torch` they run through JAX or PyTorch
+(`TorchTPU` / CUDA / ROCm / MPS / CPU) on the device that the backend finds:
 
 | Operation | Runs on |
 | --- | --- |
-| `coarse_pose_scoring`: all rotation hypotheses, chamfer distance | JAX device (CPU, GPU or TPU) |
-| `edge_search`: grey profiles along all edge normals, gradient peak | JAX device |
+| `coarse_pose_scoring`: all rotation hypotheses, chamfer distance | JAX or PyTorch device (TPU, GPU, MPS or CPU) |
+| `edge_search`: grey profiles along all edge normals, gradient peak | JAX or PyTorch device (TPU, GPU, MPS or CPU) |
 | `cad_edge_projection` (the "render" step: CAD edge samples to pixels) | CPU host |
 | `pose_solve_gauss_newton` (6 x 6 system) | CPU host |
 | Image decoding, blob detection, Canny, distance transform, triangulation, plane refinement, fits | CPU host |
 
 One command confirms where each operation ran on your host:
 
-    tests/run_accel.sh              # report
-    tests/run_accel.sh --require    # exit code 3 unless an operation ran on a GPU or TPU
+    tests/run_accel.sh --backend jax              # JAX report
+    tests/run_accel.sh --backend torch            # PyTorch / TorchTPU report
+    tests/run_accel.sh --backend torch --require  # exit code 3 unless an operation ran on a TPU, GPU or MPS
 
-In the development sandbox and in CI, JAX finds no accelerator, so both tensor
-operations run on the CPU and the report says so. Execution on a TPU has not
-been tested: this project has had no TPU session yet.
+In the development sandbox and in CI, neither JAX nor PyTorch finds an
+accelerator, so both tensor operations run on the CPU and the report says so.
+Execution on a real TPU has not been tested yet: this project has had no TPU
+session yet.
 
 Known risks on a TPU, not yet measured:
-- The code uses fixed array shapes and float32, which a TPU needs.
+- The code uses fixed array shapes (`PAD = 256`), explicit float32 coordinate
+  combinations (avoiding bfloat16/TF32 matrix-unit truncation), and automatic
+  compilation (`jax.jit` / `torch.compile`), which a TPU needs.
 - Both operations are index (gather) operations with little arithmetic. That
   is not the workload a TPU is built for.
 - One inspection makes about 800 small `edge_search` calls. Each call has a

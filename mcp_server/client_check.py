@@ -47,8 +47,11 @@ async def main(a):
 
         r = data(await c.call_tool("environment", {}))
         acc = r["accelerator"]
+        j_acc, t_acc = acc.get("jax") or {}, acc.get("torch") or {}
+        j_str = f"{j_acc.get('platform')} {j_acc.get('device_kind', '')} x{j_acc.get('device_count', 0)}" if j_acc.get("installed") else "not installed"
+        t_str = f"{t_acc.get('platform')} {t_acc.get('device_kind', '')} x{t_acc.get('device_count', 0)}" if t_acc.get("installed") else "not installed"
         check("environment", True, f"python {r['python']}, numpy {r['numpy']}, opencv {r['opencv_python']}, "
-              f"JAX device: {acc.get('platform')} {acc.get('device_kind', '')} x{acc.get('device_count', 0)}")
+              f"JAX: {j_str}, PyTorch: {t_str}")
 
         r = data(await c.call_tool("run_numerical_checks", {}))
         check("run_numerical_checks", r["pass"], f"{r['lines_that_match']} of {r['expected_lines']} lines match; {r['review_cases_summary']}")
@@ -82,7 +85,7 @@ async def main(a):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--url")
-    ap.add_argument("--backend", choices=["numpy", "jax"], default="numpy")
+    ap.add_argument("--backend", choices=["numpy", "jax", "torch"], default="numpy")
     ap.add_argument("--require-accelerator", action="store_true")
     ap.add_argument("--quick", action="store_true")
     sys.exit(asyncio.run(main(ap.parse_args())))

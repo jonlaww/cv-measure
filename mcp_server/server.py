@@ -67,15 +67,24 @@ def revision() -> dict[str, Any]:
 
 @server.tool()
 def environment() -> dict[str, Any]:
-    """Software versions on this host and the accelerator that JAX finds (TPU, GPU, or none).
-    JAX runs in a separate process; the core pipeline does not need it."""
+    """Software versions on this host and the accelerators that JAX and PyTorch find (TPU, GPU, MPS, or none).
+    Accelerator probes run in separate child processes; the core pipeline does not need them."""
+    import importlib.metadata
     import cv2
     import numpy
+
+    def _ver(pkg):
+        try:
+            return importlib.metadata.version(pkg)
+        except Exception:
+            return None
+
     code, out, err = _run([sys.executable, "-c",
                            "import sys, json; sys.path.insert(0, 'tools'); import record_environment as r; "
                            "print(json.dumps(r.accelerator(), default=str))"], timeout=120)
     acc = json.loads(out.strip().splitlines()[-1]) if code == 0 and out.strip() else {"error": err[-500:]}
     return {"python": sys.version.split()[0], "numpy": numpy.__version__, "opencv_python": cv2.__version__,
+            "jax": _ver("jax"), "torch": _ver("torch"), "torch_tpu": _ver("torch-tpu") or _ver("torch_tpu"),
             "accelerator": acc}
 
 
@@ -98,24 +107,24 @@ def run_numerical_checks() -> dict[str, Any]:
 @server.tool()
 def run_cad_inspection(scene: str = "flat", backend: str = "numpy", require_accelerator: bool = False) -> dict[str, Any]:
     """CAD-guided inspection (3PT-inspired) of one scene of the SYNTHETIC test captures in fixtures/cad
-    (scene: "flat" or "raised"). backend "numpy" = CPU. backend "jax" = the tensor operations run on the
-    device that JAX finds (a TPU if this host has one); JAX must be installed. With require_accelerator the
-    tool fails if no operation ran on a TPU or GPU. Returns each result (value in mm or null, status), a
-    comparison with the stored expected results, and where each operation ran. Takes 5 to 60 seconds."""
-    if backend not in ("numpy", "jax"):
-        return {"pass": False, "error": 'backend must be "numpy" or "jax"'}
+    (scene: "flat" or "raised"). backend "numpy" = CPU. backend "jax" = JAX (TPU/GPU/CPU). backend "torch" =
+    PyTorch / TorchTPU (TPU/GPU/MPS/CPU). With require_accelerator the tool fails if no operation ran on a
+    TPU, GPU or MPS accelerator. Returns each result (value in mm or null, status), a comparison with the
+    stored expected results, and where each operation ran. Takes 5 to 60 seconds."""
+    if backend not in ("numpy", "jax", "torch"):
+        return {"pass": False, "error": 'backend must be "numpy", "jax", or "torch"'}
     os.makedirs(os.path.join(ROOT, "results"), exist_ok=True)
     out_json, ops_json = "results/mcp_cad.json", "results/mcp_cad_ops.json"
     for p in (out_json, ops_json):
         if os.path.exists(os.path.join(ROOT, p)):
             os.remove(os.path.join(ROOT, p))
     cmd = [sys.executable, "python/cad_inspect.py", "fixtures/cad/inspection.json", out_json,
-           "--scene", scene, "--accel", "jax" if backend == "jax" else "none", "--ops-report", ops_json]
+           "--scene", scene, "--accel", "none" if backend == "numpy" else backend, "--ops-report", ops_json]
     if require_accelerator:
         cmd.append("--require-accelerator")
     code, out, err = _run(cmd)
     if not os.path.exists(os.path.join(ROOT, out_json)):
-        why = {3: "no operation ran on an accelerator", 4: "JAX is not installed"}.get(code, "the program failed")
+        why = {3: "no operation ran on an accelerator", 4: f"{backend} is not installed"}.get(code, "the program failed")
         return {"pass": False, "exit_code": code, "error": why, "error_output": err[-800:]}
     with open(os.path.join(ROOT, out_json)) as f:
         res = json.load(f)["results"]

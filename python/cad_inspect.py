@@ -43,7 +43,7 @@ BACKEND = accel.NumpyBackend()      # the two tensor operations run here; see ac
 
 
 def set_backend(name):
-    """"none" = NumPy on the CPU host (default). "jax" = JAX on the device that JAX finds."""
+    """"none" / "numpy" = NumPy on the CPU host (default). "jax" = JAX. "torch" = PyTorch / TorchTPU."""
     global BACKEND
     BACKEND = accel.get_backend(name)
     return BACKEND
@@ -1068,10 +1068,16 @@ def print_ops_report(path=None):
     print("operation | ran on | calls | seconds", file=sys.stderr)
     for k, v in accel.LOG.items():
         print(f"{k} | {v['where']} | {v['calls']} | {v['seconds']:.3f}", file=sys.stderr)
-    on_acc = sorted(k for k, v in accel.LOG.items() if v["where"].startswith("JAX on") and BACKEND.is_accelerator)
-    print("operations on an accelerator: " + (", ".join(on_acc) if on_acc else
-          "none (JAX found no accelerator, the tensor operations ran on the CPU)" if BACKEND.name == "jax" else
-          "none (NumPy backend)"), file=sys.stderr)
+    on_acc = sorted(k for k, v in accel.LOG.items() if BACKEND.is_accelerator and v["where"] == BACKEND.where)
+    if on_acc:
+        acc_msg = ", ".join(on_acc)
+    elif BACKEND.name == "jax":
+        acc_msg = "none (JAX found no accelerator, the tensor operations ran on the CPU)"
+    elif BACKEND.name == "torch":
+        acc_msg = "none (PyTorch found no accelerator, the tensor operations ran on the CPU)"
+    else:
+        acc_msg = "none (NumPy backend)"
+    print("operations on an accelerator: " + acc_msg, file=sys.stderr)
     if path:
         with open(path, "w") as f:
             json.dump({"backend": BACKEND.describe(), "ops": accel.LOG, "on_accelerator": on_acc}, f, indent=1)
@@ -1082,23 +1088,26 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="CAD-guided inspection (3PT-inspired) and the OpenCV baseline")
     ap.add_argument("fixture")
     ap.add_argument("out_json", nargs="?")
-    ap.add_argument("--accel", choices=["none", "jax"], default="none",
-                    help="where the two tensor operations run: NumPy on the CPU host, or JAX (CPU, GPU or TPU)")
+    ap.add_argument("--accel", choices=["none", "numpy", "jax", "torch"], default="none",
+                    help="where the two tensor operations run: NumPy on the CPU host, JAX, or PyTorch / TorchTPU")
     ap.add_argument("--scene", help="run this scene only")
     ap.add_argument("--bench", type=int, metavar="N", help="timing mode: 1 + N inspections of one scene, JSON output")
     ap.add_argument("--ops-report", metavar="FILE", help="write which operation ran where")
     ap.add_argument("--require-accelerator", action="store_true",
-                    help="exit code 3 if no operation ran on a GPU or TPU")
+                    help="exit code 3 if no operation ran on a GPU, MPS or TPU")
     a = ap.parse_args()
     try:
         set_backend(a.accel)
     except ImportError:
-        print("JAX is not installed: python3 -m pip install -r requirements-accel.txt", file=sys.stderr)
+        if a.accel == "torch":
+            print("PyTorch is not installed: python3 -m pip install -r requirements-torch.txt --extra-index-url https://download.pytorch.org/whl/cpu", file=sys.stderr)
+        else:
+            print("JAX is not installed: python3 -m pip install -r requirements-accel.txt", file=sys.stderr)
         sys.exit(4)
     if a.bench is not None:
         sys.exit(bench(a.fixture, a.scene, a.bench))
     code = 1 if main(a.fixture, a.out_json, [a.scene] if a.scene else None) else 0
-    if a.ops_report or a.accel != "none" or a.require_accelerator:
+    if a.ops_report or a.accel not in ("none", "numpy") or a.require_accelerator:
         on_acc = print_ops_report(a.ops_report)
         if a.require_accelerator and not on_acc:
             code = 3

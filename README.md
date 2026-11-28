@@ -17,7 +17,7 @@ with a built-in error checker. Equivalent implementations in Python and C++
 | `fixtures/physical_plate_reference.json` | Independent reference measurements of the physical plate (empty: pending) |
 | `tests/` | Test runners and the expected output |
 | `tools/` | Fixture generator and physical validation |
-| `python/accel.py` | Optional JAX backend for the two tensor operations of the CAD-guided mode |
+| `python/accel.py` | Optional JAX and PyTorch (`TorchTPU` / CUDA / ROCm / MPS) backends for the two tensor operations of the CAD-guided mode |
 | `setup/setup_cpu_host.sh` | Reproducible setup of the CPU host (also used by CI) |
 | `env/records/` | Recorded hardware and dependency versions of each host |
 | `benchmarks/` | Benchmark results of each host |
@@ -38,9 +38,11 @@ with a built-in error checker. Equivalent implementations in Python and C++
 
 | Item | Version | Where |
 | --- | --- | --- |
-| Python | 3.13 | CI workflow |
+| Python | 3.13 | CI workflow (`uv` bootstrap on older TPU VM images) |
 | NumPy | 2.5.3 | `requirements.txt` |
 | OpenCV (Python) | opencv-python-headless 5.0.0.93 | `requirements.txt` |
+| JAX (optional) | 0.12.1 (CPU; `jax[tpu]` / `jax[cuda13]` / `jax[cuda12]` on accelerators) | `requirements-accel.txt` |
+| PyTorch (optional) | 2.15.0 (CPU / CUDA / ROCm / MPS; plus `torch_tpu` on Cloud TPU) | `requirements-torch.txt` |
 | OpenCV (C++) | 4.6.x, package `libopencv-dev` of Ubuntu 24.04 | CI workflow |
 | Lean | `leanprover/lean4:v4.36.0` | `lean/lean-toolchain` |
 | mathlib | tag `v4.36.0`, commit `fc4f59e577feb1a4956671bc04ac18aaaf8cd842` | `lean/lake-manifest.json` |
@@ -48,14 +50,15 @@ with a built-in error checker. Equivalent implementations in Python and C++
 ## Hardware and setup
 
 The core 2D and 3D measurement pipeline needs a CPU host only: Python, C++,
-OpenCV and Lean 4. An accelerator (for example a Google TPU through JAX) is
-optional and is used by one optional mode only.
+OpenCV and Lean 4. An accelerator (for example a Google TPU through PyTorch
+`TorchTPU` or JAX, an NVIDIA/AMD GPU, or Apple Metal MPS) is optional and is
+used by one optional mode only (`python/cad_inspect.py --accel torch|jax`).
 
 On the CPU host (Ubuntu 24.04, `python3` = Python 3.13):
 
 ```bash
-setup/setup_cpu_host.sh                 # core: compiler, OpenCV C++ 4.6, .venv with pinned packages, elan, mathlib cache
-setup/setup_cpu_host.sh --with-accel    # also JAX for the optional accelerator path
+setup/setup_cpu_host.sh                               # core: compiler, OpenCV C++ 4.6, .venv with pinned packages, elan, mathlib cache
+setup/setup_cpu_host.sh --with-accel --with-torch     # also JAX and PyTorch for the optional accelerator paths
 source .venv/bin/activate
 export PATH="$HOME/.elan/bin:$PATH"
 ```
@@ -80,22 +83,23 @@ They record what the host actually has; nothing is assumed.
 
 ```bash
 python3 tools/record_environment.py --label my-host    # writes env/records/my-host.json
-tests/run_accel.sh                                      # one inspection; prints where each operation ran
-python3 tools/benchmark.py --label my-host              # writes benchmarks/my-host.json
+tests/run_accel.sh --backend jax                       # one inspection via JAX; prints where each operation ran
+tests/run_accel.sh --backend torch                     # one inspection via PyTorch / TorchTPU; prints where each operation ran
+python3 tools/benchmark.py --label my-host             # writes benchmarks/my-host.json
 ```
 
-On a host with access to a TPU:
+On a host with access to a TPU or GPU (see `docs/GOOGLE_SETUP.md` for full matrix):
 
-1. Install the JAX build that your TPU runtime documents, in place of the CPU
-   pin in `requirements-accel.txt`.
+1. Run `setup/setup_google_host.sh --tpu-torch` (PyTorch `TorchTPU`),
+   `--tpu` (JAX TPU), `--tpu-all` (both), `--cuda13`, `--cuda12`, `--rocm`, or
+   `--torch` (CPU / macOS MPS).
 2. `python3 tools/record_environment.py --label tpu-host --tpu-type "<type>" --tpu-memory-gb <n> --runtime "<image>"`.
-   The record takes the device type, count and memory from the JAX runtime.
-   The three options are for values that the runtime does not report; the
-   record marks them as entered by hand.
-3. `tests/run_accel.sh --require` has exit code 3 unless an operation ran on a
-   GPU or TPU. Its table shows where each operation ran.
+   The record probes JAX and PyTorch in isolated child processes to read the
+   device type, count and memory without holding single-process `libtpu` locks.
+3. `tests/run_accel.sh --backend torch --require` (or `--backend jax --require`)
+   has exit code 3 unless an operation ran on a TPU, GPU or MPS accelerator.
 4. `python3 tools/benchmark.py --label tpu-host --transfer-cmd "<command that sends {files} to the accelerator>"`
-   measures the cloud transfer time separately.
+   measures the cloud transfer time separately across available backends.
 
 The benchmark reports cold start (a new process up to its first finished
 inspection) separately from warm latency (median of repeated inspections in

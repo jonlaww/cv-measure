@@ -154,10 +154,10 @@ Commands: `python3 tools/record_environment.py`, `tests/run_accel.sh`, `python3 
 | Item | Result |
 | --- | --- |
 | Original 3PT model (code, weights, license) | NOT AVAILABLE. Checked 2026-11-27, see `docs/3PT_PORT_ASSESSMENT.md`. The CAD-guided mode is 3PT-inspired, not a port. |
-| Core pipeline on CPU only | Yes. JAX is optional and is not in `requirements.txt`. |
+| Core pipeline on CPU only | Yes. JAX (`requirements-accel.txt`) and PyTorch (`requirements-torch.txt`) are optional and are not in `requirements.txt`. |
 | Recorded host | `env/records/dev-sandbox.json`: Intel Xeon 2.10 GHz, 2 cores, 7.8 GB, Ubuntu 24.04.5, Python 3.13.18, NumPy 2.5.3, OpenCV 5.0.0 (Python) and 4.6.0 (C++), g++ 13.3.0, Lean 4.36.0, JAX 0.12.1 |
-| TPU type, memory, runtime | NOT RECORDED. No TPU session has been used by this project. The record tool writes them when it runs on a TPU host. |
-| Accelerator path, one command | PASS on CPU: values within 6.6e-6 mm of the NumPy path. Both tensor operations ran through JAX on the CPU. On an accelerator: NOT TESTED. |
+| TPU type, memory, runtime | NOT RECORDED. No TPU session has been used by this project. `tools/record_environment.py` probes both JAX and PyTorch (`TorchTPU` / `torch_tpu`) in isolated child processes when run on a TPU host. |
+| Accelerator paths (`--accel jax`, `--accel torch`) | PASS on CPU (JAX and PyTorch) and on Apple Metal MPS (`--accel torch --require-accelerator`): all 59 result keys and statuses match within the 0.005 mm limit. On a real TPU (`jax[tpu]` / `torch_tpu`): NOT TESTED. |
 
 Benchmark of identical captures (scene `flat`, 4 views, 2.93 MB), `benchmarks/dev-sandbox.json`:
 
@@ -170,6 +170,7 @@ Benchmark of identical captures (scene `flat`, 4 views, 2.93 MB), `benchmarks/de
 | Python, NumPy (GitHub CI runner) | CPU | 3.59 | 3.33 | 0.0146 |
 | Python, JAX (GitHub CI runner) | CPU (no accelerator found) | 3.08 | 2.12 | 0.0146 |
 | Python, JAX on a TPU | | PENDING | PENDING | PENDING |
+| Python, PyTorch (`TorchTPU`) on a TPU | | PENDING | PENDING | PENDING |
 
 - Cloud transfer time: not applicable here (all on one host). PENDING for a remote TPU.
 - Error against an independent physical reference: PENDING for all configurations.
@@ -196,7 +197,7 @@ decision status (`T7.*` in `tests/expected_output.txt`, `status_check.*` and
 
 No Lean theorem changed. The new checks are runtime code and are not proved.
 
-## MCP server — PASS on CPU; Google systems NOT TESTED
+## MCP server — PASS on CPU and Apple MPS; Cloud TPU systems NOT TESTED
 
 Command: `tests/run_mcp.sh` (also a CI step).
 
@@ -206,7 +207,7 @@ Command: `tests/run_mcp.sh` (also a CI step).
 | Transports | stdio, and HTTP on 127.0.0.1 (Streamable HTTP) |
 | Tools found | 5 of 5 |
 | `run_numerical_checks` through the client | 150 of 150 lines match |
-| `run_cad_inspection`, scene `flat`, NumPy and JAX (CPU) | 34 result keys, value and status agree with the stored expected results |
+| `run_cad_inspection`, scene `flat`, `numpy`, `jax`, and `torch` | 34 result keys, value and status agree with the stored expected results |
 | `measure`: end of an edge, plane of one position, hole outside the outline, missing input | Value and status arrive at the client as expected (4.831 ACCEPT; 3 rejections with no value) |
 | Python 3.10 with NumPy 2.2.6, OpenCV 5.1.0, JAX 0.6.2 (not the pinned versions) | Same results |
-| Real TPU (Colab or Cloud TPU VM), Google authentication, Antigravity | NOT TESTED: see the table in `docs/GOOGLE_SETUP.md` |
+| Real TPU (Colab or Cloud TPU VM with `jax[tpu]` / `torch_tpu`), Google authentication, Antigravity | NOT TESTED: see the table in `docs/GOOGLE_SETUP.md` |

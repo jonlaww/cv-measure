@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
-# One command: process one representative inspection with the accelerator path
+# One command: process one representative inspection with an accelerator backend
 # and report which operations ran on the accelerator.
 #
-#   tests/run_accel.sh              runs with JAX on whatever device JAX finds
-#   tests/run_accel.sh --require    exit code 3 if no operation ran on a GPU or TPU
+#   tests/run_accel.sh                           runs with JAX on whatever device JAX finds
+#   tests/run_accel.sh --backend torch           runs with PyTorch / TorchTPU on whatever device PyTorch finds
+#   tests/run_accel.sh --require                 exit code 3 if no operation ran on an accelerator (GPU, MPS or TPU)
+#   tests/run_accel.sh --backend torch --require same requirement with PyTorch / TorchTPU
 #
 # The result values must agree with the stored expected values.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p results
-EXTRA=""; [ "${1:-}" = "--require" ] && EXTRA="--require-accelerator"
+BACKEND="jax"
+EXTRA=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --backend) BACKEND="${2:?missing backend name}"; shift 2 ;;
+    --backend=*) BACKEND="${1#*=}"; shift ;;
+    --require|--require-accelerator) EXTRA="--require-accelerator"; shift ;;
+    *) echo "unknown option $1 (expected --backend jax|torch or --require)"; exit 2 ;;
+  esac
+done
 python3 python/cad_inspect.py fixtures/cad/inspection.json results/cad_accel.json \
-  --accel jax --scene flat --ops-report results/accel_ops.json $EXTRA > results/cad_accel.txt
+  --accel "$BACKEND" --scene flat --ops-report results/accel_ops.json $EXTRA > results/cad_accel.txt
 code=$?
-if [ "$code" = 4 ]; then echo "ACCELERATOR PATH: NOT RUN (JAX is not installed)"; exit 4; fi
+if [ "$code" = 4 ]; then echo "ACCELERATOR PATH ($BACKEND): NOT RUN ($BACKEND is not installed)"; exit 4; fi
 python3 - <<'PY' || exit 1
 import json
 import math
@@ -35,6 +46,6 @@ print(f"results compared with the expected results (value and status): {len(a)},
 raise SystemExit(1 if bad or worst > limit or not a else 0)
 PY
 grep '^summary' results/cad_accel.txt
-if [ "$code" = 3 ]; then echo "ACCELERATOR PATH: results correct, but NO operation ran on a GPU or TPU"; exit 3; fi
+if [ "$code" = 3 ]; then echo "ACCELERATOR PATH ($BACKEND): results correct, but NO operation ran on an accelerator"; exit 3; fi
 [ "$code" = 0 ] || exit "$code"
-echo "ACCELERATOR PATH: PASS (see the operation table above for where each operation ran)"
+echo "ACCELERATOR PATH ($BACKEND): PASS (see the operation table above for where each operation ran)"
